@@ -1,0 +1,158 @@
+diff --git a/src/ieu/controller.sv b/src/ieu/controller.sv
+index 2b463c6..b5cc04d 100644
+--- a/src/ieu/controller.sv
++++ b/src/ieu/controller.sv
+@@ -34,6 +34,7 @@ module controller import cvw::*; #(parameter cvw_t P) (
+   output logic [4:0]  Rs1D, Rs2D, Rs2E,        // Register sources to read in Decode or Execute stage
+   // Execute stage control signals
+   input  logic        StallE, FlushE,          // Stall, flush Execute stage
++  output logic        Xq31RoundE, XshrRoundE, Xclip8E, // Execute-stage requantization operations
+   output logic        Xqmac8E,                 // Execute-stage signed dot product
+   output logic        XloadPincE,           // Load and update its base register
+   input  logic [1:0]  FlagsE,                  // Comparison flags ({eq, lt})
+@@ -89,6 +90,7 @@ module controller import cvw::*; #(parameter cvw_t P) (
+   logic [2:0] Funct3D;                         // Funct3 field in Decode stage
+   logic [6:0] Funct7D;                         // Funct7 field in Decode stage
+   logic [4:0] RdD;                             // Destination register in Decode stage
++  logic       Xq31RoundD, XshrRoundD, Xclip8D;  // Requantization operations in Decode
+   logic       Xqmac8D;                         // Signed eight-lane dot product in Decode
+   logic       XloadPincD;                   // Post-increment load in Decode
+   logic       XloadPincM;                   // Updated base is valid in M
+@@ -169,6 +171,18 @@ module controller import cvw::*; #(parameter cvw_t P) (
+   assign Rs2D    = InstrD[24:20];
+   assign RdD     = InstrD[11:7];
+ 
++  // custom-0, funct3 = 100. The unused second source must be x0.
++  assign Xq31RoundD = (P.XLEN == 64) & (OpD == 7'b0001011) &
++                     (Funct3D == 3'b100) & (Funct7D == 7'b0000000) & (Rs2D == 5'b0);
++
++  // custom-0, funct3 = 101. rs2 supplies the signed shift.
++  assign XshrRoundD = (P.XLEN == 64) & (OpD == 7'b0001011) &
++                     (Funct3D == 3'b101) & (Funct7D == 7'b0000000);
++
++  // custom-0, funct3 = 001. Clip the signed low 32 bits of rs1.
++  assign Xclip8D = (P.XLEN == 64) & (OpD == 7'b0001011) &
++                   (Funct3D == 3'b001) & (Funct7D == 7'b0000000) & (Rs2D == 5'b0);
++
+   // RISC-V Provides Opcode 0001011 for custom ISA
+   assign Xqmac8D = (P.XLEN == 64) & (OpD == 7'b0001011) &
+                    (Funct3D == 3'b000) & (Funct7D == 7'b0000000);
+@@ -260,8 +274,8 @@ module controller import cvw::*; #(parameter cvw_t P) (
+                       ControlsD = `CTRLW'b1_000_01_10_001_0_0_0_0_0_0_0_0_0_00_0_0; // loads
+       7'b0000111: if (FLSFunctD)
+                       ControlsD = `CTRLW'b0_000_01_10_001_0_0_0_0_0_0_0_0_0_00_0_1; // flw - only legal if FP supported
+-      7'b0001011: if (Xqmac8D)
+-                      ControlsD = `CTRLW'b1_000_00_00_000_0_0_0_0_0_0_0_0_0_00_0_0; // xqmac8: two sources, one integer result
++      7'b0001011: if (Xqmac8D | Xq31RoundD | XshrRoundD | Xclip8D)
++                      ControlsD = `CTRLW'b1_000_00_00_000_0_0_0_0_0_0_0_0_0_00_0_0; // Custom instruction writing one integer result
+       7'b0101011: if (XloadPincD)
+                       ControlsD = `CTRLW'b1_000_00_10_001_0_0_0_0_0_0_0_0_0_00_0_0; // xload_pinc: advance the base by rs2
+       7'b0001111: if (FenceFunctD) begin
+@@ -441,6 +455,8 @@ module controller import cvw::*; #(parameter cvw_t P) (
+   flopenrc #(45) controlregE(clk, reset, FlushE, ~StallE,
+                              {ALUSelectD, RegWriteD, ResultSrcD, MemRWD, JumpD, BranchD, ALUSrcAD, ALUSrcBD, ALUResultSrcD, CSRReadD, CSRWriteD, PrivilegedD, Funct3D, Funct7D, W64D, BUW64D, SubArithD, MDUD, AtomicD, InvalidateICacheD, FlushDCacheD, FenceD, CMOpD, IFUPrefetchD, LSUPrefetchD, CZeroD, InstrValidD},
+                              {ALUSelectE, IEURegWriteE, ResultSrcE, MemRWE, JumpE, BranchE, ALUSrcAE, ALUSrcBE, ALUResultSrcE, CSRReadE, CSRWriteE, PrivilegedE, Funct3E, Funct7E, W64E, UW64E, SubArithE, MDUE, AtomicE, InvalidateICacheE, FlushDCacheE, FenceE, CMOpE, IFUPrefetchE, LSUPrefetchE, CZeroE, InstrValidE});
++  flopenrc #(3)  RequantizeEReg(clk, reset, FlushE, ~StallE,
++                                {Xq31RoundD, XshrRoundD, Xclip8D}, {Xq31RoundE, XshrRoundE, Xclip8E});
+   flopenrc #(1)  Xqmac8EReg(clk, reset, FlushE, ~StallE, Xqmac8D, Xqmac8E);
+   flopenrc #(1)  XloadPincEReg(clk, reset, FlushE, ~StallE, XloadPincD, XloadPincE);
+   flopenrc #(5)  Rs1EReg(clk, reset, FlushE, ~StallE, Rs1D, Rs1E);
+diff --git a/src/ieu/datapath.sv b/src/ieu/datapath.sv
+index dc951c1..711f8d9 100644
+--- a/src/ieu/datapath.sv
++++ b/src/ieu/datapath.sv
+@@ -28,6 +28,7 @@ module datapath import cvw::*; #(parameter cvw_t P) (
+   input  logic [2:0]        Funct3E,                 // Funct3 field of instruction in Execute stage
+   input  logic [6:0]        Funct7E,                 // Funct7 field of instruction in Execute stage
+   input  logic              StallE, FlushE,          // Stall, flush Execute stage
++  input  logic              Xq31RoundE, XshrRoundE, Xclip8E, // Round or saturate a quantized value
+   input  logic              Xqmac8E,                 // Execute the signed eight-lane dot product
+   input  logic              XloadPincE,           // Load and update its base register
+   input  logic [1:0]        ForwardAE, ForwardBE,    // Forward ALU operands from later stages
+@@ -74,7 +75,7 @@ module datapath import cvw::*; #(parameter cvw_t P) (
+   logic [P.XLEN-1:0] R1E, R2E;                       // Source operands read from register file
+   logic [P.XLEN-1:0] ImmExtE;                        // Extended immediate in Execute stage
+   logic [P.XLEN-1:0] SrcAE, SrcBE;                   // ALU operands
+-  logic [P.XLEN-1:0] ALUResultE, AltResultE, IEUResultE; // ALU result, Alternative result (ImmExtE or PC+4), result of execution stage
++  logic [P.XLEN-1:0] ALUResultE, AltResultE, BaseResultE, IEUResultE; // ALU result, Alternative result (ImmExtE or PC+4), result of execution stage
+   logic [P.XLEN-1:0] IEUAdrRawE;                     // ALU sum before clearing bit 0 of a jump target
+   logic [P.XLEN-1:0] NormalAdrE;                     // ALU address or aligned jump target
+   logic [P.XLEN-1:0] NormalForwardAE, NormalForwardBE;
+@@ -116,7 +117,46 @@ module datapath import cvw::*; #(parameter cvw_t P) (
+   // Post-increment loads read from the original base while the ALU advances it.
+   mux2  #(P.XLEN)  adrmux(NormalAdrE, ForwardedSrcAE, XloadPincE, IEUAdrE);
+   mux2  #(P.XLEN)  altresultmux(ImmExtE, PCLinkE, JumpE, AltResultE);
+-  mux2  #(P.XLEN)  ieuresultmux(ALUResultE, AltResultE, ALUResultSrcE, IEUResultE);
++  mux2  #(P.XLEN)  ieuresultmux(ALUResultE, AltResultE, ALUResultSrcE, BaseResultE);
++
++  if (P.XLEN == 64) begin : requantize
++    logic [31:0] Q31RoundedE, Q31ResultE;
++    logic [4:0] HalfShiftE;
++    logic [5:0] RightShiftE;
++    logic signed [32:0] ShiftBiasE, ShiftBiasedE, ShiftResultE;
++    logic ClipFitsE;
++    logic [7:0] ClipResultE;
++
++    // xq31round: Q2,62 to Q1,31 rounding instruction.
++    // Divide by 2^31, then round up.
++    assign Q31RoundedE = ForwardedSrcAE[62:31] + {31'b0, ForwardedSrcAE[30]};
++    // INT32_MIN * INT32_MIN saturate to INT32_MAX.
++    assign Q31ResultE = (ForwardedSrcAE == 64'h4000_0000_0000_0000) ? 32'h7fff_ffff : Q31RoundedE;
++
++    // xshrround: signed right shift with rounding.
++    assign HalfShiftE = ~ForwardedSrcBE[4:0];         // -shift-1
++    assign RightShiftE = {1'b0, HalfShiftE} + 6'd1;   // -shift
++    // Use 33 bits so adding half cannot overflow a signed INT32.
++    assign ShiftBiasE = (33'sd1 << HalfShiftE) - $signed({32'b0, ForwardedSrcAE[31]});
++    assign ShiftBiasedE = $signed({ForwardedSrcAE[31], ForwardedSrcAE[31:0]}) + ShiftBiasE;
++    assign ShiftResultE = ShiftBiasedE >>> RightShiftE;
++
++    // xclip8: signed saturation to INT8.
++    // An INT32 fits in INT8 when bits [31:7] are all equal.
++    // Keep the sign and choose the low seven bits or the saturation limit.
++    assign ClipFitsE = (&ForwardedSrcAE[31:7]) | (~|ForwardedSrcAE[31:7]);
++    assign ClipResultE[7] = ForwardedSrcAE[31];
++    assign ClipResultE[6:0] = ClipFitsE ? ForwardedSrcAE[6:0] : {7{~ClipResultE[7]}};
++
++    always_comb begin
++      if      (Xq31RoundE)  IEUResultE = {{32{Q31ResultE[31]}}, Q31ResultE};
++      else if (XshrRoundE)  IEUResultE = {{31{ShiftResultE[32]}}, ShiftResultE};
++      else if (Xclip8E)     IEUResultE = {{56{ClipResultE[7]}}, ClipResultE};
++      else                  IEUResultE = BaseResultE;
++    end
++  end else begin : norequantize
++    assign IEUResultE = BaseResultE;
++  end
+ 
+   // Memory stage pipeline register
+   flopenrc #(P.XLEN) SrcAMReg(clk, reset, FlushM, ~StallM, SrcAE, SrcAM);
+diff --git a/src/ieu/ieu.sv b/src/ieu/ieu.sv
+index 9a7fc8a..d9ca1f2 100644
+--- a/src/ieu/ieu.sv
++++ b/src/ieu/ieu.sv
+@@ -96,6 +96,7 @@ module ieu import cvw::*; #(parameter cvw_t P) (
+   logic       BMUActiveE;                                     // Bit manipulation instruction being executed
+   logic [1:0] CZeroE;                                         // {czero.nez, czero.eqz} instructions active
+ 
++  logic       Xq31RoundE, XshrRoundE, Xclip8E;              // Requantization controls from the controller
+   logic       Xqmac8E;                                     // Dot product control from the controller
+   logic       XloadPincE;                                   // Post-increment load control from the controller
+   logic       XloadPincW;                                   // Write the updated base to the register file
+@@ -105,7 +106,7 @@ module ieu import cvw::*; #(parameter cvw_t P) (
+     .clk, .reset, .StallD, .FlushD, .InstrD, .STATUS_FS, .ENVCFG_CBE, .ImmSrcD,
+     .IllegalIEUFPUInstrD, .IllegalBaseInstrD,
+     .StructuralStallD, .LoadStallD, .StoreStallD, .Rs1D, .Rs2D, .Rs2E,
+-    .StallE, .FlushE, .Xqmac8E, .XloadPincE, .FlagsE, .FWriteIntE,
++    .StallE, .FlushE, .Xq31RoundE, .XshrRoundE, .Xclip8E, .Xqmac8E, .XloadPincE, .FlagsE, .FWriteIntE,
+     .PCSrcE, .ALUSrcAE, .ALUSrcBE, .ALUResultSrcE, .ALUSelectE,
+     .Funct3E, .Funct7E, .IntDivE, .W64E, .UW64E, .SubArithE, .BranchD, .BranchE, .JumpD, .JumpE,
+     .BranchSignedE, .BSelectE, .ZBBSelectE, .BALUControlE, .BMUActiveE, .CZeroE, .MDUActiveE,
+@@ -117,7 +118,7 @@ module ieu import cvw::*; #(parameter cvw_t P) (
+ 
+   datapath #(P) dp(
+     .clk, .reset, .ImmSrcD, .InstrD, .Rs1D, .Rs2D, .Rs2E,
+-    .StallE, .FlushE, .Xqmac8E, .XloadPincE, .ForwardAE, .ForwardBE, .XloadPincForwardAE, .XloadPincForwardBE, .W64E, .UW64E, .SubArithE,
++    .StallE, .FlushE, .Xq31RoundE, .XshrRoundE, .Xclip8E, .Xqmac8E, .XloadPincE, .ForwardAE, .ForwardBE, .XloadPincForwardAE, .XloadPincForwardBE, .W64E, .UW64E, .SubArithE,
+     .Funct3E, .Funct7E, .ALUSrcAE, .ALUSrcBE, .ALUResultSrcE, .ALUSelectE, .JumpE, .BranchSignedE,
+     .PCE, .PCLinkE, .FlagsE, .IEUAdrE, .ForwardedSrcAE, .ForwardedSrcBE, .BSelectE, .ZBBSelectE, .BALUControlE, .BMUActiveE, .CZeroE,
+     .StallM, .FlushM, .FWriteIntM, .FIntResM, .SrcAM, .WriteDataM, .FCvtIntW,

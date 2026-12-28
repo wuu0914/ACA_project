@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# CV-Wally's elf2hex is a dependency-free Python script.  Calling Python
+# directly avoids uv treating the downloaded CV-Wally tree as this project.
+: "${WALLY:?WALLY must point to the CV-Wally source tree}"
+exec python3 "$WALLY/bin/elf2hex" "$@"

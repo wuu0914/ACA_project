@@ -1,0 +1,61 @@
+diff --git a/testbench/testbench.sv b/testbench/testbench.sv
+index 20707e2..e33b131 100644
+--- a/testbench/testbench.sv
++++ b/testbench/testbench.sv
+@@ -654,6 +654,39 @@ module testbench;
+   assign TohostWord    = (InstrMName == "SD") ? 64'(dut.core.WriteDataM) : {TohostHi, dut.core.WriteDataM[31:0]};
+   assign HtifPutchar   = TohostStore & (TohostWord[63:48] == 16'h0101);
+   assign TohostWrite   = TohostStore & ~HtifPutchar;
++
++  // Phase 8 uses the hardware mailbox and counts from reset release through its store.
++  localparam logic [P.XLEN-1:0] CVW_TOHOST_ADDR = 'h807fff80;
++  localparam longint unsigned CVW_PROGRESS_INTERVAL = 10_000_000;
++  logic CVWMailbox;
++  longint unsigned CVWCycles, CVWRetired, CVWNextProgress;
++  assign CVWMailbox = P.XLEN == 64 && P.DTIM_SUPPORTED && !P.BUS_SUPPORTED &&
++                     tohost_addr == CVW_TOHOST_ADDR;
++  always @(posedge clk) begin
++    if (reset) begin
++      CVWCycles <= 0;
++      CVWRetired <= 0;
++      CVWNextProgress <= CVW_PROGRESS_INTERVAL;
++    end else if (CVWMailbox && CurrState == STATE_RUN_TEST && !dut.core.tohost_value[0]) begin
++      logic RetiresThisCycle;
++      RetiresThisCycle = dut.core.InstrValidM && !dut.core.StallW && !dut.core.FlushW;
++      CVWCycles <= CVWCycles + 1;
++      if (RetiresThisCycle)
++        CVWRetired <= CVWRetired + 1;
++
++      if (CVWCycles + 1 == CVWNextProgress) begin
++        // Include this cycle and use the testbench's copy of the M-stage PC.
++        $display("CVW progress cycles=%0d retired=%0d PC=0x%016h",
++                 CVWCycles + 1, CVWRetired + (RetiresThisCycle ? 64'd1 : 64'd0),
++                 PCM);
++        $fflush();
++        CVWNextProgress <= CVWNextProgress + CVW_PROGRESS_INTERVAL;
++      end
++    end
++    if (Validate && CVWMailbox && CVWRetired != 0)
++      $display("CVW cycles=%0d retired=%0d CPI=%0.6f",
++               CVWCycles, CVWRetired, real'(CVWCycles) / real'(CVWRetired));
++  end
+   always @(posedge clk) begin
+     if (SelectTest) TohostHi <= '0;
+     else if (TohostHiStore & dut.core.InstrValidM & ~dut.core.StallM) TohostHi <= dut.core.WriteDataM[31:0];
+@@ -666,10 +699,14 @@ module testbench;
+     end
+   end
+   always @(posedge clk) begin
+-    TestComplete <= ((InstrM == 32'h6f) & dut.core.InstrValidM ) | TohostWrite; // |
++    if (CVWMailbox)
++      TestComplete <= dut.core.tohost_value[0];
++    else
++      TestComplete <= ((InstrM == 32'h6f) & dut.core.InstrValidM ) | TohostWrite; // |
+     // Capture the result as it is stored, so the check does not depend on the store reaching memory
+     if (SelectTest) TohostValue <= 0;
+-    else if (TohostWrite) TohostValue <= dut.core.WriteDataM[31:0];
++    else if (CVWMailbox && dut.core.tohost_value[0]) TohostValue <= dut.core.tohost_value[31:0];
++    else if (!CVWMailbox && TohostWrite) TohostValue <= dut.core.WriteDataM[31:0];
+     //   (functionName.PCM == 0 & dut.core.ifu.InstrM == 0 & dut.core.InstrValidM & PrevPCZero));
+     if (reset) PrevPCZero <= 0;
+     else if (dut.core.InstrValidM) PrevPCZero <= (PCM == 0 & dut.core.ifu.InstrM == 0);

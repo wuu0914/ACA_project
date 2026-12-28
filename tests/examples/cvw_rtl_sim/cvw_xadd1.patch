@@ -1,0 +1,127 @@
+diff --git a/src/ieu/controller.sv b/src/ieu/controller.sv
+--- a/src/ieu/controller.sv
++++ b/src/ieu/controller.sv
+@@ -54,6 +54,7 @@ module controller import cvw::*; #(parameter cvw_t P) (
+   output logic [2:0]  BALUControlE,            // ALU Control signals for B instructions in Execute Stage
+   output logic        BMUActiveE,              // Bit manipulation instruction being executed
+   output logic [1:0]  CZeroE,                  // {czero.nez, czero.eqz} instructions active
++  output logic        Xadd1E,                  // Tutorial Xadd1 instruction in Execute stage
+   output logic        MDUActiveE,              // Mul/Div instruction being executed
+   output logic [3:0]  CMOpM,                   // 1: cbo.inval; 2: cbo.clean; 4: cbo.flush; 8: cbo.zero
+   output logic        IFUPrefetchE,            // instruction prefetch
+@@ -85,6 +86,7 @@ module controller import cvw::*; #(parameter cvw_t P) (
+   logic [2:0] Funct3D;                         // Funct3 field in Decode stage
+   logic [6:0] Funct7D;                         // Funct7 field in Decode stage
+   logic [4:0] RdD;                             // Destination register in Decode stage
++  logic       Xadd1D;                          // Tutorial Xadd1 instruction in Decode stage
+ 
+   `define CTRLW 24
+   // ResultSrc encodings, in resultmuxW input order in datapath: 000 IEU/FPU, 001 memory, 010 CSR, 011 MDU, 100 SC
+@@ -159,6 +161,11 @@ module controller import cvw::*; #(parameter cvw_t P) (
+   assign Rs1D    = InstrD[19:15];
+   assign Rs2D    = InstrD[24:20];
+   assign RdD     = InstrD[11:7];
++  // CUSTOM_0 (OpD == 7'b0001011) is shared by many possible custom instructions.
++  // Funct3 and Funct7 select this tutorial's one exact encoding from that opcode space.
++  assign Xadd1D = (OpD == 7'b0001011) &
++                    (Funct3D == 3'b000) &
++                    (Funct7D == 7'b0000000);
+ 
+   // Funct 7 checking
+   // Be rigorous about detecting illegal instructions if CSRs or bit manipulation or conditional ops are supported
+@@ -243,6 +250,11 @@ module controller import cvw::*; #(parameter cvw_t P) (
+                       ControlsD = `CTRLW'b1_000_01_10_001_0_0_0_0_0_0_0_0_0_00_0_0; // loads
+       7'b0000111: if (FLSFunctD)
+                       ControlsD = `CTRLW'b0_000_01_10_001_0_0_0_0_0_0_0_0_0_00_0_1; // flw - only legal if FP supported
++      // This case first matches the CUSTOM_0 opcode.  Xadd1D then checks
++      // Funct3/Funct7; another encoding remains on the illegal default path.
++      7'b0001011: if (Xadd1D)
++                      // Reuse R-type controls: read rs1/rs2 and write rd.
++                      ControlsD = `CTRLW'b1_000_00_00_000_0_1_0_0_0_0_0_0_0_00_0_0; // tutorial Xadd1
+       7'b0001111: if (FenceFunctD) begin
+                     if (P.ZIFENCEI_SUPPORTED)
+                       ControlsD = `CTRLW'b0_000_00_00_000_0_0_0_0_0_0_0_1_0_00_0_0; // fence
+@@ -417,9 +429,11 @@ module controller import cvw::*; #(parameter cvw_t P) (
+   flopenrc #(1)  controlregD(clk, reset, FlushD, ~StallD, 1'b1, InstrValidD);
+ 
+   // Execute stage pipeline control register and logic
+-  flopenrc #(45) controlregE(clk, reset, FlushE, ~StallE,
+-                             {ALUSelectD, RegWriteD, ResultSrcD, MemRWD, JumpD, BranchD, ALUSrcAD, ALUSrcBD, ALUResultSrcD, CSRReadD, CSRWriteD, PrivilegedD, Funct3D, Funct7D, W64D, BUW64D, SubArithD, MDUD, AtomicD, InvalidateICacheD, FlushDCacheD, FenceD, CMOpD, IFUPrefetchD, LSUPrefetchD, CZeroD, InstrValidD},
+-                             {ALUSelectE, IEURegWriteE, ResultSrcE, MemRWE, JumpE, BranchE, ALUSrcAE, ALUSrcBE, ALUResultSrcE, CSRReadE, CSRWriteE, PrivilegedE, Funct3E, Funct7E, W64E, UW64E, SubArithE, MDUE, AtomicE, InvalidateICacheE, FlushDCacheE, FenceE, CMOpE, IFUPrefetchE, LSUPrefetchE, CZeroE, InstrValidE});
++  // #(46) overrides flopenrc's WIDTH parameter.  It was 45; Xadd1D adds one
++  // control bit that must move from Decode to Execute with the instruction.
++  flopenrc #(46) controlregE(clk, reset, FlushE, ~StallE,
++                             {Xadd1D, ALUSelectD, RegWriteD, ResultSrcD, MemRWD, JumpD, BranchD, ALUSrcAD, ALUSrcBD, ALUResultSrcD, CSRReadD, CSRWriteD, PrivilegedD, Funct3D, Funct7D, W64D, BUW64D, SubArithD, MDUD, AtomicD, InvalidateICacheD, FlushDCacheD, FenceD, CMOpD, IFUPrefetchD, LSUPrefetchD, CZeroD, InstrValidD},
++                             {Xadd1E, ALUSelectE, IEURegWriteE, ResultSrcE, MemRWE, JumpE, BranchE, ALUSrcAE, ALUSrcBE, ALUResultSrcE, CSRReadE, CSRWriteE, PrivilegedE, Funct3E, Funct7E, W64E, UW64E, SubArithE, MDUE, AtomicE, InvalidateICacheE, FlushDCacheE, FenceE, CMOpE, IFUPrefetchE, LSUPrefetchE, CZeroE, InstrValidE});
+   flopenrc #(5)  Rs1EReg(clk, reset, FlushE, ~StallE, Rs1D, Rs1E);
+   flopenrc #(5)  Rs2EReg(clk, reset, FlushE, ~StallE, Rs2D, Rs2E);
+   flopenrc #(5)  RdEReg(clk, reset, FlushE, ~StallE, RdD, RdE);
+diff --git a/src/ieu/datapath.sv b/src/ieu/datapath.sv
+--- a/src/ieu/datapath.sv
++++ b/src/ieu/datapath.sv
+@@ -40,6 +40,7 @@ module datapath import cvw::*; #(parameter cvw_t P) (
+   input  logic [3:0]        ZBBSelectE,              // ZBB mux select signal
+   input  logic [2:0]        BALUControlE,            // ALU Control signals for B instructions in Execute Stage
+   input  logic              BMUActiveE,              // Bit manipulation instruction being executed
++  input  logic              Xadd1E,                  // Tutorial Xadd1 instruction being executed
+   input  logic [1:0]        CZeroE,                  // {czero.nez, czero.eqz} instructions active
+   output logic [1:0]        FlagsE,                  // Comparison flags ({eq, lt})
+   output logic [P.XLEN-1:0] IEUAdrE,                 // Address computed by ALU
+@@ -70,7 +71,8 @@ module datapath import cvw::*; #(parameter cvw_t P) (
+   logic [P.XLEN-1:0] R1E, R2E;                       // Source operands read from register file
+   logic [P.XLEN-1:0] ImmExtE;                        // Extended immediate in Execute stage
+   logic [P.XLEN-1:0] SrcAE, SrcBE;                   // ALU operands
+-  logic [P.XLEN-1:0] ALUResultE, AltResultE, IEUResultE; // ALU result, Alternative result (ImmExtE or PC+4), result of execution stage
++  logic [P.XLEN-1:0] ALUResultE, Xadd1ResultE, IntResultE;
++  logic [P.XLEN-1:0] AltResultE, IEUResultE;          // Alternative result (ImmExtE or PC+4), result of execution stage
+   logic [P.XLEN-1:0] IEUAdrRawE;                     // ALU sum before clearing bit 0 of a jump target
+   // Memory stage signals
+   logic [P.XLEN-1:0] IEUResultM;                     // Result from execution stage
+@@ -97,11 +99,17 @@ module datapath import cvw::*; #(parameter cvw_t P) (
+   mux2  #(P.XLEN)  srcamux(ForwardedSrcAE, PCE, ALUSrcAE, SrcAE);
+   mux2  #(P.XLEN)  srcbmux(ForwardedSrcBE, ImmExtE, ALUSrcBE, SrcBE);
+   alu   #(P)       alu(SrcAE, SrcBE, W64E, UW64E, SubArithE, ALUSelectE, BSelectE, ZBBSelectE, Funct3E, Funct7E, Rs2E, BALUControlE, BMUActiveE, CZeroE, ALUResultE, IEUAdrRawE);
++  // ForwardedSrcAE/BE are rs1/rs2 after normal data-hazard forwarding, so
++  // Xadd1 receives the same current operands that an R-type ALU op receives.
++  xadd1 #(P.XLEN) xadd1(ForwardedSrcAE, ForwardedSrcBE, Xadd1ResultE);
++  // Ordinary instructions keep ALUResultE.  Xadd1E selects Xadd1ResultE.
++  // IntResultE then continues through the existing IEU pipeline and writeback.
++  mux2  #(P.XLEN) xadd1resultmux(ALUResultE, Xadd1ResultE, Xadd1E, IntResultE);
+   // jalr sets the least significant bit of the target address to zero.  jal and branch targets are
+   // always even, so masking on JumpE alone is sufficient and leaves load/store addresses untouched.
+   assign IEUAdrE = {IEUAdrRawE[P.XLEN-1:1], IEUAdrRawE[0] & ~JumpE};
+   mux2  #(P.XLEN)  altresultmux(ImmExtE, PCLinkE, JumpE, AltResultE);
+-  mux2  #(P.XLEN)  ieuresultmux(ALUResultE, AltResultE, ALUResultSrcE, IEUResultE);
++  mux2  #(P.XLEN)  ieuresultmux(IntResultE, AltResultE, ALUResultSrcE, IEUResultE);
+ 
+   // Memory stage pipeline register
+   flopenrc #(P.XLEN) SrcAMReg(clk, reset, FlushM, ~StallM, SrcAE, SrcAM);
+diff --git a/src/ieu/ieu.sv b/src/ieu/ieu.sv
+--- a/src/ieu/ieu.sv
++++ b/src/ieu/ieu.sv
+@@ -82,6 +82,7 @@ module ieu import cvw::*; #(parameter cvw_t P) (
+   logic [3:0] ZBBSelectE;                                     // ZBB Result Select Signal in Execute Stage
+   logic [2:0] BALUControlE;                                   // ALU Control signals for B instructions in Execute Stage
+   logic       SubArithE;                                      // Subtraction or arithmetic shift
++  logic       Xadd1E;                                        // Tutorial Xadd1 instruction in Execute stage
+   logic       UW64E;                                          // .uw-type instruction
+ 
+   logic [6:0] Funct7E;
+@@ -102,7 +103,7 @@ module ieu import cvw::*; #(parameter cvw_t P) (
+     .StallE, .FlushE, .FlagsE, .FWriteIntE,
+     .PCSrcE, .ALUSrcAE, .ALUSrcBE, .ALUResultSrcE, .ALUSelectE,
+     .Funct3E, .Funct7E, .IntDivE, .W64E, .UW64E, .SubArithE, .BranchD, .BranchE, .JumpD, .JumpE,
+-    .BranchSignedE, .BSelectE, .ZBBSelectE, .BALUControlE, .BMUActiveE, .CZeroE, .MDUActiveE,
++    .BranchSignedE, .BSelectE, .ZBBSelectE, .BALUControlE, .BMUActiveE, .CZeroE, .Xadd1E, .MDUActiveE,
+     .FCvtIntE, .ForwardAE, .ForwardBE, .CMOpM, .IFUPrefetchE, .LSUPrefetchM,
+     .StallM, .FlushM, .MemRWE, .MemRWM, .CSRReadM, .CSRWriteM, .PrivilegedM, .AtomicM, .Funct3M,
+     .FlushDCacheM, .InstrValidM, .InstrValidE, .InstrValidD, .FWriteIntM,
+@@ -112,7 +113,7 @@ module ieu import cvw::*; #(parameter cvw_t P) (
+   datapath #(P) dp(
+     .clk, .reset, .ImmSrcD, .InstrD, .Rs1D, .Rs2D, .Rs2E, .StallE, .FlushE, .ForwardAE, .ForwardBE, .W64E, .UW64E, .SubArithE,
+     .Funct3E, .Funct7E, .ALUSrcAE, .ALUSrcBE, .ALUResultSrcE, .ALUSelectE, .JumpE, .BranchSignedE,
+-    .PCE, .PCLinkE, .FlagsE, .IEUAdrE, .ForwardedSrcAE, .ForwardedSrcBE, .BSelectE, .ZBBSelectE, .BALUControlE, .BMUActiveE, .CZeroE,
++    .PCE, .PCLinkE, .FlagsE, .IEUAdrE, .ForwardedSrcAE, .ForwardedSrcBE, .BSelectE, .ZBBSelectE, .BALUControlE, .BMUActiveE, .Xadd1E, .CZeroE,
+     .StallM, .FlushM, .FWriteIntM, .FIntResM, .SrcAM, .WriteDataM, .FCvtIntW,
+     .StallW, .FlushW, .RegWriteW, .IntDivW, .SquashSCW, .ResultSrcW, .ReadDataW, .FCvtIntResW,
+     .CSRReadValW, .MDUResultW, .FIntDivResultW, .RdW);

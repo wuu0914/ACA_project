@@ -18,8 +18,8 @@ from ai_edge_litert import schema_py_generated as fb
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MODEL = ROOT / "models/upstream/efficientnet-lite0-int8.tflite"
-DEFAULT_HEADER = ROOT / "build/efficientnet_lite0_data.h"
-DEFAULT_SOURCE = ROOT / "build/efficientnet_lite0_data.c"
+DEFAULT_HEADER = ROOT / "build_manual/efficientnet_lite0_data.h"
+DEFAULT_SOURCE = ROOT / "build_manual/efficientnet_lite0_data.c"
 
 TYPE_INFO = {
     # TFLite type: (generated enum, C type, bytes per element, NumPy dtype)
@@ -1028,8 +1028,8 @@ def main():
 
     constant_bytes = sum(tensor["bytes"] for tensor in tensors
                          if tensor["constant"])
-    print(f"generated {args.output_header.relative_to(ROOT)}")
-    print(f"generated {args.output_source.relative_to(ROOT)}")
+    print(f"generated {args.output_header}")
+    print(f"generated {args.output_source}")
     print(f"model: {len(tensors)} tensors, {len(operators)} operators")
     print(f"constant data: {constant_bytes} bytes")
     print(f"tensor arena: {arena_size} bytes")

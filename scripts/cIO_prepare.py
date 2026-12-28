@@ -20,8 +20,8 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MODEL = ROOT / "models/upstream/efficientnet-lite0-int8.tflite"
 DEFAULT_IMAGE = ROOT / "models/testdata/panda.jpg"
-DEFAULT_DATA = ROOT / "build/phase2/phase2_test_data.c"
-DEFAULT_MACS = ROOT / "build/phase2/phase2_estimated_macs.txt"
+DEFAULT_DATA = ROOT / "build_manual/phase2/phase2_test_data.c"
+DEFAULT_MACS = ROOT / "build_manual/phase2/phase2_estimated_macs.txt"
 
 OPERATOR_FUNCTION = {
     "CONV_2D": "conv2d_s8",

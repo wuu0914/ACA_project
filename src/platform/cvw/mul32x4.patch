@@ -1,0 +1,96 @@
+--- a/src/mdu/mul.sv
++++ b/src/mdu/mul.sv
+@@ -24,61 +24,36 @@
+   output logic [XLEN*2-1:0]   ProdM                           // double-width product
+ );
+ 
+-  // Number systems
+-  // Let A' = sum(i=0, XLEN-2, A[i]*2^i)
+-  // Unsigned: A = A' + A[XLEN-1]*2^(XLEN-1)
+-  // Signed:   A = A' - A[XLEN-1]*2^(XLEN-1)
+-
+-  // Multiplication: A*B
+-  // Let P' = A' * B'
+-  //     PA = (B' * A[XLEN-1])
+-  //     PB = (A' * B[XLEN-1])
+-  //     PP = A[XLEN-1] * B[XLEN-1]
+-  // Signed * Signed     = P' + (-PB - PA)*2^(XLEN-1) + PP*2^(2XLEN-2)
+-  // Signed * Unsigned   = P' + ( PB - PA)*2^(XLEN-1) - PP*2^(2XLEN-2)
+-  // Unsigned * Unsigned = P' + ( PA + PB)*2^(XLEN-1) + PP*2^(2XLEN-2)
+-
+-  logic [XLEN-1:0]    Aprime, Bprime;                       // lower bits of source A and B
+-  logic               MULH, MULHSU;                         // type of multiply
+-  logic [XLEN-2:0]    PA, PB;                               // product of msb and lsbs
+-  logic               PP;                                   // product of msbs
+-  logic [XLEN*2-1:0]  PP1E, PP2E, PP3E, PP4E;               // partial products
+-  logic [XLEN*2-1:0]  PP1M, PP2M, PP3M, PP4M;               // registered partial products
+-
+-  //////////////////////////////
+-  // Execute Stage: Compute partial products
+-  //////////////////////////////
+-
+-  assign Aprime = {1'b0, ForwardedSrcAE[XLEN-2:0]};
+-  assign Bprime = {1'b0, ForwardedSrcBE[XLEN-2:0]};
+-  assign PP1E = Aprime * Bprime;
+-  assign PA = {(XLEN-1){ForwardedSrcAE[XLEN-1]}} & ForwardedSrcBE[XLEN-2:0];
+-  assign PB = {(XLEN-1){ForwardedSrcBE[XLEN-1]}} & ForwardedSrcAE[XLEN-2:0];
+-  assign PP = ForwardedSrcAE[XLEN-1] & ForwardedSrcBE[XLEN-1];
+-
+-  // flavor of multiplication
+-  assign MULH   = (Funct3E == 3'b001);
+-  assign MULHSU = (Funct3E == 3'b010);
+-
+-  // Select partial products, handling signed multiplication
+-  assign PP2E = {2'b00, (MULH | MULHSU) ? ~PA : PA, {(XLEN-1){1'b0}}};
+-  assign PP3E = {2'b00, (MULH) ? ~PB : PB, {(XLEN-1){1'b0}}};
+-  // PP4E holds the +/-PP term plus constants (bits 2*XLEN-1 and XLEN or XLEN-1) that complete the
+-  // two's complement negation of the inverted PA/PB terms, modulo 2^(2*XLEN)
+-  always_comb
+-    if (MULH)        PP4E = {1'b1, PP, {(XLEN-3){1'b0}}, 1'b1, {(XLEN){1'b0}}};
+-    else if (MULHSU) PP4E = {1'b1, ~PP, {(XLEN-2){1'b0}}, 1'b1, {(XLEN-1){1'b0}}};
+-    else             PP4E = {1'b0, PP, {(XLEN*2-2){1'b0}}};
+-
+-  //////////////////////////////
+-  // Memory Stage: Sum partial products
+-  //////////////////////////////
+-
+-  flopenrc #(XLEN*2) PP1Reg(clk, reset, FlushM, ~StallM, PP1E, PP1M);
+-  flopenrc #(XLEN*2) PP2Reg(clk, reset, FlushM, ~StallM, PP2E, PP2M);
+-  flopenrc #(XLEN*2) PP3Reg(clk, reset, FlushM, ~StallM, PP3E, PP3M);
+-  flopenrc #(XLEN*2) PP4Reg(clk, reset, FlushM, ~StallM, PP4E, PP4M);
+-
+-  // add up partial products; this multi-input add implies CSAs and a final CPA
+-  assign ProdM = PP1M + PP2M + PP3M + PP4M; //ForwardedSrcAE * ForwardedSrcBE;
++  localparam int Half = XLEN / 2;
++  logic [XLEN-1:0] LoLoE, LoHiE, HiLoE, HiHiE;
++  logic [XLEN-1:0] LoLoM, LoHiM, HiLoM, HiHiM;
++  logic [XLEN-1:0] CorrectAE, CorrectBE, CorrectAM, CorrectBM;
++
++  // E: multiply all four combinations of the unsigned operand halves.
++  assign LoLoE = ForwardedSrcAE[Half-1:0] * ForwardedSrcBE[Half-1:0];
++  assign LoHiE = ForwardedSrcAE[Half-1:0] * ForwardedSrcBE[XLEN-1:Half];
++  assign HiLoE = ForwardedSrcAE[XLEN-1:Half] * ForwardedSrcBE[Half-1:0];
++  assign HiHiE = ForwardedSrcAE[XLEN-1:Half] * ForwardedSrcBE[XLEN-1:Half];
++
++  // A signed negative operand differs from its unsigned value by 2^XLEN.
++  // Save the opposite operand to subtract from the upper product word.
++  assign CorrectAE = ((Funct3E == 3'b001 || Funct3E == 3'b010) && ForwardedSrcAE[XLEN-1]) ?
++                     ForwardedSrcBE : '0;
++  assign CorrectBE = ((Funct3E == 3'b001) && ForwardedSrcBE[XLEN-1]) ?
++                     ForwardedSrcAE : '0;
++
++  flopenrc #(XLEN) LoLoReg(clk, reset, FlushM, ~StallM, LoLoE, LoLoM);
++  flopenrc #(XLEN) LoHiReg(clk, reset, FlushM, ~StallM, LoHiE, LoHiM);
++  flopenrc #(XLEN) HiLoReg(clk, reset, FlushM, ~StallM, HiLoE, HiLoM);
++  flopenrc #(XLEN) HiHiReg(clk, reset, FlushM, ~StallM, HiHiE, HiHiM);
++  flopenrc #(XLEN) CorrectAReg(clk, reset, FlushM, ~StallM, CorrectAE, CorrectAM);
++  flopenrc #(XLEN) CorrectBReg(clk, reset, FlushM, ~StallM, CorrectBE, CorrectBM);
++
++  // M: align, sum, and apply the signed-MULH corrections modulo 2^(2*XLEN).
++  assign ProdM = {{XLEN{1'b0}}, LoLoM} +
++                 {{Half{1'b0}}, LoHiM, {Half{1'b0}}} +
++                 {{Half{1'b0}}, HiLoM, {Half{1'b0}}} +
++                 {HiHiM, {XLEN{1'b0}}} -
++                 {CorrectAM, {XLEN{1'b0}}} -
++                 {CorrectBM, {XLEN{1'b0}}};
+ endmodule

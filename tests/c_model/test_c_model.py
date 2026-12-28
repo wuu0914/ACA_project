@@ -30,7 +30,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MODEL = ROOT / "models/upstream/efficientnet-lite0-int8.tflite"
-DEFAULT_LIBRARY = ROOT / "build/libefficientnet_lite0.so"
+DEFAULT_LIBRARY = ROOT / "build_manual/libefficientnet_lite0.so"
 DEFAULT_IMAGE = ROOT / "models/testdata/panda.jpg"
 
 

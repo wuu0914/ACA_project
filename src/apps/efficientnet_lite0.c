@@ -5,6 +5,9 @@
 
 #include "ca_kernels.h"
 #include "efficientnet_lite0_data.h"
+#if defined(CVW_USE_XCLIP8)
+#include "xclip8_kernels.h"
+#endif
 
 /*
  * efficientnet_lite0_data.h provides:
@@ -72,8 +75,20 @@ static int execute_operator(const ModelOperator *op, uint8_t *arena) {
       //   input1 = OHWI filter
       //   input2 = bias
       // multiplier/shift are per output channel.
-      conv2d_s8(input0, read_tensor(op->input1, arena), read_tensor(op->input2, arena), 
+#if defined(CVW_USE_XCLIP8)
+      /* X3_v2 implementation: dispatch once per operator, not per output. */
+      if (op->params.conv2d.activation_min == -128
+          && op->params.conv2d.activation_max == 127) {
+        conv2d_s8_xclip8(input0, read_tensor(op->input1, arena), read_tensor(op->input2, arena),
+                         op->multipliers, op->shifts, output, &op->params.conv2d);
+      } else {
+        conv2d_s8(input0, read_tensor(op->input1, arena), read_tensor(op->input2, arena),
+                  op->multipliers, op->shifts, output, &op->params.conv2d);
+      }
+#else
+      conv2d_s8(input0, read_tensor(op->input1, arena), read_tensor(op->input2, arena),
                 op->multipliers, op->shifts, output, &op->params.conv2d);
+#endif
       return EFFICIENTNET_LITE0_OK;
 
     case MODEL_OP_DEPTHWISE_CONV_2D:
@@ -82,8 +97,22 @@ static int execute_operator(const ModelOperator *op, uint8_t *arena) {
       //   input1 = [1, filter_H, filter_W, output_C] filter
       //   input2 = bias
       // multiplier/shift are per output channel.
-      depthwise_conv2d_s8(input0, read_tensor(op->input1, arena), read_tensor(op->input2, arena), 
+#if defined(CVW_USE_XCLIP8)
+      /* X3_v2 implementation: a narrow fused activation keeps generic clamp. */
+      if (op->params.depthwise_conv2d.activation_min == -128
+          && op->params.depthwise_conv2d.activation_max == 127) {
+        depthwise_conv2d_s8_xclip8(
+            input0, read_tensor(op->input1, arena), read_tensor(op->input2, arena),
+            op->multipliers, op->shifts, output, &op->params.depthwise_conv2d);
+      } else {
+        depthwise_conv2d_s8(
+            input0, read_tensor(op->input1, arena), read_tensor(op->input2, arena),
+            op->multipliers, op->shifts, output, &op->params.depthwise_conv2d);
+      }
+#else
+      depthwise_conv2d_s8(input0, read_tensor(op->input1, arena), read_tensor(op->input2, arena),
                           op->multipliers, op->shifts, output, &op->params.depthwise_conv2d);
+#endif
       return EFFICIENTNET_LITE0_OK;
 
     case MODEL_OP_ADD:

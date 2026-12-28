@@ -1,0 +1,204 @@
+diff --git a/src/ifu/ifu.sv b/src/ifu/ifu.sv
+index e5c1ec5..d35ae71 100644
+--- a/src/ifu/ifu.sv
++++ b/src/ifu/ifu.sv
+@@ -25,6 +25,10 @@ module ifu import cvw::*; #(parameter cvw_t P) (
+   input  logic                     InstrValidD, InstrValidE,
+   input  logic                     BranchD, BranchE,
+   input  logic                     JumpD, JumpE,
++  // Local instruction memory at the core synthesis boundary
++  output logic                     IROMCE,
++  output logic [P.XLEN-1:0]        IROMAddr,
++  input  logic [31:0]              IROMData,
+   // Bus interface
+   output logic [P.PA_BITS-1:0]     IFUHADDR,                                 // Bus address from IFU to EBU
+   input  logic [P.XLEN-1:0]        HRDATA,                                   // Bus read data from EBU to IFU
+@@ -248,16 +252,11 @@ module ifu import cvw::*; #(parameter cvw_t P) (
+   // to restore a partially executed operation.  CommittedF delays the interrupt until the IFU is in a clean state.
+   assign CommittedF = CacheCommittedF | BusCommittedF;
+ 
+-  // The IROM uses untranslated addresses, so it is not compatible with virtual memory.
+-  if (P.IROM_SUPPORTED) begin : irom
+-    logic IROMce;
+-    assign IROMce = ~GatedStallD | reset; // exclusion-tag: ifu-irom-ce
+-    assign IFURWF = 2'b10;
+-    irom #(P) irom(.clk, .ce(IROMce), .Adr(PCSpillNextF[P.XLEN-1:0]), .IROMInstrF);
+-  end else begin
+-    assign IFURWF = 2'b10;
+-    assign IROMInstrF = '0;
+-  end
++  // The local IROM uses untranslated addresses and returns one aligned instruction.
++  assign IFURWF = 2'b10;
++  assign IROMCE = P.IROM_SUPPORTED && (~GatedStallD | reset);
++  assign IROMAddr = P.IROM_SUPPORTED ? PCSpillNextF : '0;
++  assign IROMInstrF = P.IROM_SUPPORTED ? IROMData : '0;
+   if (P.BUS_SUPPORTED) begin : bus
+     localparam   BEATSPERLINE = P.ICACHE_SUPPORTED ? P.ICACHE_LINELENINBITS/P.AHBW : 1;
+     localparam   AHBWLOGBWPL = P.ICACHE_SUPPORTED ? $clog2(BEATSPERLINE) : 1;
+diff --git a/src/lsu/lsu.sv b/src/lsu/lsu.sv
+index bebb893..b7d6b3c 100644
+--- a/src/lsu/lsu.sv
++++ b/src/lsu/lsu.sv
+@@ -20,6 +20,12 @@ module lsu import cvw::*; #(parameter cvw_t P) (
+   input  logic                     clk, reset,
+   input  logic                     StallM, FlushM, StallW, FlushW,
+   output logic [63:0]              tohost_value,                         // Latched bare-metal result
++  // Local data memory at the core synthesis boundary
++  output logic                     DTIMCE, DTIMWE,
++  output logic [P.PA_BITS-1:0]     DTIMAddr,
++  output logic [P.LLEN/8-1:0]     DTIMByteMask,
++  output logic [P.LLEN-1:0]       DTIMWriteData,
++  input  logic [P.LLEN-1:0]       DTIMReadData,
+   input  logic                     CommittedF,                           // IFU fetch in flight: the walker holds a fault until the trap
+   output logic                     LSUStallM,                            // LSU stalls pipeline during a multicycle operation
+   // connected to cpu (controls)
+@@ -300,16 +306,13 @@ module lsu import cvw::*; #(parameter cvw_t P) (
+   assign LSUFlushW = HPTWFlushW | FlushW | SelfFaultM;
+ 
+   if (P.DTIM_SUPPORTED) begin : dtim
+-    logic [P.PA_BITS-1:0] DTIMAdr;
+-    logic [1:0]           DTIMMemRWM;
+-
+     // The DTIM uses untranslated addresses, so it is not compatible with virtual memory.
+-    mux2 #(P.PA_BITS) DTIMAdrMux(IEUAdrExtE[P.PA_BITS-1:0], IEUAdrExtM[P.PA_BITS-1:0], MemRWM[0], DTIMAdr);
+-    assign DTIMMemRWM = SelDTIM ? LSURWM : 0;
+-    dtim #(P) dtim(.clk, .reset, .ce(~GatedStallW),
+-              .MemRWM(DTIMMemRWM),
+-              .DTIMAdr, .FlushW(LSUFlushW), .WriteDataM(LSUWriteDataM),
+-              .ReadDataWordM(DTIMReadDataWordM[P.LLEN-1:0]), .ByteMaskM(ByteMaskM));
++    mux2 #(P.PA_BITS) DTIMAdrMux(IEUAdrExtE[P.PA_BITS-1:0], IEUAdrExtM[P.PA_BITS-1:0], MemRWM[0], DTIMAddr);
++    assign DTIMCE = ~GatedStallW;
++    assign DTIMWE = SelDTIM & LSURWM[0] & ~LSUFlushW;
++    assign DTIMByteMask = ByteMaskM;
++    assign DTIMWriteData = LSUWriteDataM;
++    assign DTIMReadDataWordM = DTIMReadData;
+ 
+     if (P.XLEN == 64 && !P.BUS_SUPPORTED) begin : mailbox
+       localparam logic [63:0] TOHOST_ADDR = 64'h807fff80; // link.ld reserves this DTIM address
+@@ -318,12 +321,14 @@ module lsu import cvw::*; #(parameter cvw_t P) (
+       always_ff @(posedge clk)
+         if (reset)
+           tohost_value <= '0;
+-        else if (!tohost_value[0] && DTIMMemRWM[0] && !GatedStallW && !LSUFlushW &&
++        else if (!tohost_value[0] && DTIMCE && DTIMWE &&
+                  (&ByteMaskM) && IEUAdrM == TOHOST_ADDR && LSUWriteDataM[0])
+           tohost_value <= LSUWriteDataM[63:0];
+     end else assign tohost_value = '0;
+-  end else
++  end else begin
++    assign {DTIMCE, DTIMWE, DTIMAddr, DTIMByteMask, DTIMWriteData} = '0;
+     assign {DTIMReadDataWordM, tohost_value} = '0;
++  end
+   if (P.BUS_SUPPORTED) begin : bus
+     if (P.DCACHE_SUPPORTED) begin : dcache
+       localparam   LLENWORDSPERLINE = P.DCACHE_LINELENINBITS/P.LLEN;             // Number of LLEN words in cacheline
+diff --git a/src/wally/wallypipelinedcore.sv b/src/wally/wallypipelinedcore.sv
+index f33b869..c84a6a3 100644
+--- a/src/wally/wallypipelinedcore.sv
++++ b/src/wally/wallypipelinedcore.sv
+@@ -35,7 +35,16 @@ module wallypipelinedcore import cvw::*; #(parameter cvw_t P) (
+   output logic [1:0]            HTRANS,
+   output logic                  HMASTLOCK,
+   input  logic                  ExternalStall,
+-  output logic [63:0]           tohost_value
++  output logic [63:0]           tohost_value,
++  // The local memories are outside the core area and timing measurement.
++  output logic                  IROMCE,
++  output logic [P.XLEN-1:0]     IROMAddr,
++  input  logic [31:0]           IROMData,
++  output logic                  DTIMCE, DTIMWE,
++  output logic [P.PA_BITS-1:0]  DTIMAddr,
++  output logic [P.LLEN/8-1:0]  DTIMByteMask,
++  output logic [P.LLEN-1:0]    DTIMWriteData,
++  input  logic [P.LLEN-1:0]    DTIMReadData
+ );
+ 
+   logic                          StallF, StallD, StallE, StallM, StallW;
+@@ -168,6 +177,7 @@ module wallypipelinedcore import cvw::*; #(parameter cvw_t P) (
+     .InstrValidE, .InstrValidD,
+     .BranchD, .BranchE, .JumpD, .JumpE, .ICacheStallF,
+     // Fetch
++    .IROMCE, .IROMAddr, .IROMData,
+     .HRDATA, .PCSpillF, .IFUHADDR,
+     .IFUStallF, .IFUHBURST, .IFUHTRANS, .IFUHSIZE, .IFUHREADY, .IFUHWRITE,
+     .ICacheAccess, .ICacheMiss,
+@@ -245,7 +255,8 @@ module wallypipelinedcore import cvw::*; #(parameter cvw_t P) (
+     .StoreAmoMisalignedFaultM,    // connects to privilege
+     .StoreAmoAccessFaultM,        // connects to privilege
+     .PCSpillF, .ITLBMissOrUpdateAF, .PTE, .PageType, .ITLBWriteF, .SelHPTW,
+-    .LSUStallM, .tohost_value);
++    .LSUStallM, .tohost_value,
++    .DTIMCE, .DTIMWE, .DTIMAddr, .DTIMByteMask, .DTIMWriteData, .DTIMReadData);
+ 
+   if (P.BUS_SUPPORTED) begin : ebu
+     ebu #(P) ebu(
+diff --git a/src/wally/wallypipelinedsoc.sv b/src/wally/wallypipelinedsoc.sv
+index d108eab..1f2a10e 100644
+--- a/src/wally/wallypipelinedsoc.sv
++++ b/src/wally/wallypipelinedsoc.sv
+@@ -65,11 +65,30 @@ module wallypipelinedsoc import cvw::*; #(parameter cvw_t P) (
+   // synchronize reset to SOC clock domain
+   synchronizer resetsync(.clk, .d(reset_ext), .q(reset));
+ 
+-  // instantiate processor and internal memories
++  // Reattach the synchronous local memories for RTL simulation.
++  logic                       IROMCE, DTIMCE, DTIMWE;
++  logic [P.XLEN-1:0]          IROMAddr;
++  logic [31:0]                IROMData;
++  logic [P.PA_BITS-1:0]       DTIMAddr;
++  logic [P.LLEN/8-1:0]        DTIMByteMask;
++  logic [P.LLEN-1:0]          DTIMWriteData, DTIMReadData;
++
++  if (P.IROM_SUPPORTED) begin : irom_mem
++    irom #(P) cvw_irom(.clk, .ce(IROMCE), .Adr(IROMAddr), .IROMInstrF(IROMData));
++  end else assign IROMData = '0;
++
++  if (P.DTIM_SUPPORTED) begin : dtim_mem
++    dtim #(P) cvw_dtim(.clk, .reset, .ce(DTIMCE), .MemRWM({1'b0, DTIMWE}),
++      .DTIMAdr(DTIMAddr), .FlushW(1'b0), .WriteDataM(DTIMWriteData),
++      .ReadDataWordM(DTIMReadData), .ByteMaskM(DTIMByteMask));
++  end else assign DTIMReadData = '0;
++
+   wallypipelinedcore #(P) core(.clk, .reset,
+     .MTimerInt, .MExtInt, .SExtInt, .MSwInt, .MTIME_CLINT,
+     .HRDATA, .HREADY, .HRESP, .HCLK, .HRESETn, .HADDR, .HWDATA, .HWSTRB,
+-    .HWRITE, .HSIZE, .HBURST, .HPROT, .HTRANS, .HMASTLOCK, .ExternalStall, .tohost_value()
++    .HWRITE, .HSIZE, .HBURST, .HPROT, .HTRANS, .HMASTLOCK, .ExternalStall, .tohost_value(),
++    .IROMCE, .IROMAddr, .IROMData, .DTIMCE, .DTIMWE, .DTIMAddr,
++    .DTIMByteMask, .DTIMWriteData, .DTIMReadData
+   );
+ 
+   // instantiate uncore if a bus interface exists
+diff --git a/testbench/testbench.sv b/testbench/testbench.sv
+index a6a7f4b..95589e7 100644
+--- a/testbench/testbench.sv
++++ b/testbench/testbench.sv
+@@ -416,8 +416,8 @@ module testbench;
+         if (LoadMem) begin
+           $readmemh(memfilename, IROMImage);
+           for (int i = 0; i < ROMWORDS/2; i++) begin
+-            dut.core.ifu.irom.irom.banks.bank0.ROM[i] = IROMWord(2*i);
+-            dut.core.ifu.irom.irom.banks.bank1.ROM[i] = IROMWord(2*i+1);
++            dut.irom_mem.cvw_irom.banks.bank0.ROM[i] = IROMWord(2*i);
++            dut.irom_mem.cvw_irom.banks.bank1.ROM[i] = IROMWord(2*i+1);
+           end
+         end
+       end
+@@ -426,7 +426,7 @@ module testbench;
+         if (LoadMem) begin
+           $readmemh(memfilename, IROMImage);
+           for (int i = 0; i < ROMWORDS; i++)
+-            dut.core.ifu.irom.irom.bank.rom.ROM[i] = IROMWord(i);
++            dut.irom_mem.cvw_irom.bank.rom.ROM[i] = IROMWord(i);
+         end
+       end
+     end
+@@ -491,7 +491,7 @@ module testbench;
+   if (P.DTIM_SUPPORTED) begin
+     always @(posedge clk) begin
+       if (LoadMem) begin
+-        $readmemh(memfilename, dut.core.lsu.dtim.dtim.ram.ram.RAM);
++        $readmemh(memfilename, dut.dtim_mem.cvw_dtim.ram.ram.RAM);
+       end
+     end
+   end

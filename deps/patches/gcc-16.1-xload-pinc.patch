@@ -1,0 +1,211 @@
+--- a/gcc/config/riscv/cvwally.md
++++ b/gcc/config/riscv/cvwally.md
+@@ -23,7 +23,7 @@
+ ;; instruction may still issue one cycle after the load.
+ (define_insn_reservation "cvwally_load" 2
+   (and (eq_attr "tune" "cvwally")
+-       (eq_attr "type" "load,fpload"))
++       (eq_attr "type" "load,fpload,xload_pinc"))
+   "alu")
+ 
+ ;; Wally's integer multiplier spans E and M.
+--- a/gcc/config/riscv/generic.md
++++ b/gcc/config/riscv/generic.md
+@@ -34,7 +34,7 @@
+ 
+ (define_insn_reservation "generic_load" 3
+   (and (eq_attr "tune" "generic")
+-       (eq_attr "type" "load,fpload"))
++       (eq_attr "type" "load,fpload,xload_pinc"))
+   "alu")
+ 
+ (define_insn_reservation "generic_store" 1
+--- a/gcc/config/riscv/riscv-builtins.cc
++++ b/gcc/config/riscv/riscv-builtins.cc
+@@ -36,6 +36,9 @@ along with GCC; see the file COPYING3.  If not see
+ #include "stor-layout.h"
+ #include "stringpool.h"
+ #include "expr.h"
++#include "function.h"
++#include "emit-rtl.h"
++#include "explow.h"
+ #include "langhooks.h"
+ #include "tm_p.h"
+ #include "backend.h"
+@@ -131,6 +134,7 @@ AVAIL (zbb64_or_zbkb64, (TARGET_ZBKB || TARGET_ZBB) && TARGET_64BIT)
+ AVAIL (zbb_or_zbkb, (TARGET_ZBKB || TARGET_ZBB))
+ AVAIL (hint_pause, (!0))
+ AVAIL (xqmac8, TARGET_64BIT && riscv_xqmac8)
++AVAIL (xload_pinc, TARGET_64BIT && riscv_xload_pinc)
+ 
+ // CORE-V AVAIL
+ AVAIL (cvmac, TARGET_XCVMAC && !TARGET_64BIT)
+@@ -194,6 +198,7 @@ AVAIL (andesbfhcvt, TARGET_XANDESBFHCVT)
+ #define RISCV_ATYPE_UHI unsigned_intHI_type_node
+ #define RISCV_ATYPE_USI unsigned_intSI_type_node
+ #define RISCV_ATYPE_UDI unsigned_intDI_type_node
++#define RISCV_ATYPE_UTI unsigned_intTI_type_node
+ #define RISCV_ATYPE_QI intQI_type_node
+ #define RISCV_ATYPE_HI intHI_type_node
+ #define RISCV_ATYPE_SI intSI_type_node
+@@ -224,6 +229,8 @@ static const struct riscv_builtin_description riscv_builtins[] = {
+   #include "andes.def"
+ 
+   DIRECT_BUILTIN (xqmac8_v2, RISCV_SI_FTYPE_UDI_UDI, xqmac8),
++  DIRECT_BUILTIN (xload_pinc, RISCV_UTI_FTYPE_UDI, xload_pinc),
++  DIRECT_BUILTIN (xlb_pinc, RISCV_UTI_FTYPE_UDI_SI, xload_pinc),
+   DIRECT_BUILTIN (frflags, RISCV_USI_FTYPE, hard_float),
+   DIRECT_NO_TARGET_BUILTIN (fsflags, RISCV_VOID_FTYPE_USI, hard_float),
+   RISCV_BUILTIN (pause, "pause", RISCV_BUILTIN_DIRECT_NO_TARGET, RISCV_VOID_FTYPE, hint_pause),
+@@ -327,6 +334,13 @@ riscv_init_builtins (void)
+ 	      TREE_READONLY (riscv_builtin_decls[i]) = 1;
+ 	      TREE_NOTHROW (riscv_builtin_decls[i]) = 1;
+ 	    }
++	  if (d->icode == CODE_FOR_riscv_xload_pinc
++	      || d->icode == CODE_FOR_riscv_xlb_pinc)
++	    {
++	      /* The load can read memory, but it has no C-visible stores.  */
++	      DECL_PURE_P (riscv_builtin_decls[i]) = 1;
++	      TREE_NOTHROW (riscv_builtin_decls[i]) = 1;
++	    }
+ 	  riscv_builtin_decl_index[d->icode] = i;
+ 	}
+     }
+@@ -451,6 +465,31 @@ riscv_expand_builtin (tree exp, rtx target, rtx subtarget ATTRIBUTE_UNUSED,
+       case RISCV_BUILTIN_GENERAL: {
+ 	const struct riscv_builtin_description *d = &riscv_builtins[subcode];
+ 
++	if (d->icode == CODE_FOR_riscv_xload_pinc
++	    || d->icode == CODE_FOR_riscv_xlb_pinc)
++	  {
++	    rtx base = force_reg (DImode, expand_normal (CALL_EXPR_ARG (exp, 0)));
++	    rtx data = gen_reg_rtx (DImode);
++	    rtx next = gen_reg_rtx (DImode);
++	    if (d->icode == CODE_FOR_riscv_xlb_pinc)
++	      {
++		rtx stride = expand_normal (CALL_EXPR_ARG (exp, 1));
++		stride = force_reg (DImode, convert_to_mode (DImode, stride, false));
++		emit_insn (gen_riscv_xlb_pinc (data, next, base, stride));
++	      }
++	    else
++	      {
++		rtx stride = force_reg (DImode, GEN_INT (8));
++		emit_insn (gen_riscv_xload_pinc (data, next, base, stride));
++	      }
++
++	    /* The 128-bit C result carries the two independent DI outputs.  */
++	    rtx result = gen_reg_rtx (TImode);
++	    emit_move_insn (gen_lowpart (DImode, result), data);
++	    emit_move_insn (gen_highpart (DImode, result), next);
++	    return result;
++	  }
++
+ 	switch (d->builtin_type)
+ 	  {
+ 	  case RISCV_BUILTIN_DIRECT:
+--- a/gcc/config/riscv/riscv-c.cc
++++ b/gcc/config/riscv/riscv-c.cc
+@@ -49,6 +49,12 @@ riscv_cpu_cpp_builtins (cpp_reader *pfile)
+   builtin_define ("__riscv");
+   if (TARGET_64BIT && riscv_xqmac8)
+     builtin_define ("__riscv_xqmac8_v2");
++  if (TARGET_64BIT && riscv_xload_pinc)
++    {
++      builtin_define ("__riscv_xload_pinc");
++      builtin_define ("__riscv_xlb_pinc");
++      builtin_define ("__riscv_xload_pinc_rtype");
++    }
+ 
+   if (TARGET_RVC || TARGET_ZCA)
+     builtin_define ("__riscv_compressed");
+--- a/gcc/config/riscv/riscv-ftypes.def
++++ b/gcc/config/riscv/riscv-ftypes.def
+@@ -56,6 +56,8 @@ DEF_RISCV_FTYPE (2, (SI, USI, USI))
+ DEF_RISCV_FTYPE (2, (SI, SI, SI))
+ DEF_RISCV_FTYPE (2, (DI, UDI, UDI))
+ DEF_RISCV_FTYPE (2, (SI, UDI, UDI))
++DEF_RISCV_FTYPE (1, (UTI, UDI))
++DEF_RISCV_FTYPE (2, (UTI, UDI, SI))
+ DEF_RISCV_FTYPE (3, (USI, USI, USI, UQI))
+ DEF_RISCV_FTYPE (3, (USI, USI, USI, QI))
+ DEF_RISCV_FTYPE (3, (USI, USI, UQI, USI))
+--- a/gcc/config/riscv/riscv.md
++++ b/gcc/config/riscv/riscv.md
+@@ -504,7 +504,7 @@
+    mtc,mfc,const,arith,logical,shift,slt,imul,idiv,move,fmove,fadd,fmul,
+    fmadd,fdiv,fcmp,fcvt,fcvt_i2f,fcvt_f2i,fsqrt,multi,auipc,sfb_alu,nop,trap,
+    ghost,bitmanip,rotate,clmul,min,max,minu,maxu,clz,ctz,cpop,
+-   atomic,condmove,crypto,mvpair,zicond,xqmac8,rdvlenb,rdvl,wrvxrm,wrfrm,
++   atomic,condmove,crypto,mvpair,zicond,xqmac8,xload_pinc,rdvlenb,rdvl,wrvxrm,wrfrm,
+    rdfrm,vsetvl,vsetvl_pre,vlde,vste,vldm,vstm,vlds,vsts,
+    vldux,vldox,vstux,vstox,vldff,vldr,vstr,
+    vlsegde,vssegte,vlsegds,vssegts,vlsegdux,vlsegdox,vssegtux,vssegtox,vlsegdff,
+@@ -4982,6 +4982,7 @@
+ (include "andes.md")
+ ;; ACA extension
+ (include "xqmac8.md")
++(include "xload-pinc.md")
+ ;; Pipeline models
+ (include "generic.md")
+ (include "cvwally.md")
+--- a/gcc/config/riscv/riscv.opt
++++ b/gcc/config/riscv/riscv.opt
+@@ -262,6 +262,10 @@ mxqmac8
+ Target Var(riscv_xqmac8) Init(0) Save
+ Enable the ACA signed eight-lane dot product on RV64.
+ 
++mxload-pinc
++Target Var(riscv_xload_pinc) Init(0) Save
++Enable the ACA RV64 post-increment byte and doubleword loads.
++
+ mmovcc
+ Target Var(TARGET_MOVCC)
+ Enable conditional moves unconditionally.
+--- /dev/null
++++ b/gcc/config/riscv/xload-pinc.md
+@@ -0,0 +1,45 @@
++;; ACA custom RISC-V instruction support.
++;; Copyright (C) 2011-2026 Free Software Foundation, Inc.
++;; Contributed by Andrew Waterman (andrew@sifive.com).
++;; Based on MIPS target for GNU compiler.
++
++;; This file is part of GCC.
++
++;; GCC is free software; you can redistribute it and/or modify it
++;; under the terms of the GNU General Public License as published
++;; by the Free Software Foundation; either version 3, or (at your
++;; option) any later version.
++
++;; GCC is distributed in the hope that it will be useful, but WITHOUT
++;; ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
++;; or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public
++;; License for more details.
++
++;; You should have received a copy of the GNU General Public License
++;; along with GCC; see the file COPYING3.  If not see
++;; <http://www.gnu.org/licenses/>.
++
++;; The old base is read by the load.  Its new value must use the same
++;; register; earlyclobber on the data output keeps the two registers distinct.
++(define_insn "riscv_xload_pinc"
++  [(set (match_operand:DI 0 "register_operand" "=&r")
++        (mem:DI (match_operand:DI 2 "register_operand" "1")))
++   (set (match_operand:DI 1 "register_operand" "=r")
++        (plus:DI (match_dup 2) (match_operand:DI 3 "register_operand" "r")))]
++  "TARGET_64BIT && riscv_xload_pinc"
++  ".insn r 0x2b, 3, 0, %0, %2, %3"
++  [(set_attr "type" "xload_pinc")
++   (set_attr "mode" "DI")
++   (set_attr "length" "4")])
++
++;; Depthwise reads one signed byte. Its tap stride comes from rs2.
++(define_insn "riscv_xlb_pinc"
++  [(set (match_operand:DI 0 "register_operand" "=&r")
++        (sign_extend:DI (mem:QI (match_operand:DI 2 "register_operand" "1"))))
++   (set (match_operand:DI 1 "register_operand" "=r")
++        (plus:DI (match_dup 2) (match_operand:DI 3 "register_operand" "r")))]
++  "TARGET_64BIT && riscv_xload_pinc"
++  ".insn r 0x2b, 0, 0, %0, %2, %3"
++  [(set_attr "type" "xload_pinc")
++   (set_attr "mode" "QI")
++   (set_attr "length" "4")])

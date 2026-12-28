@@ -1,0 +1,105 @@
+diff --git a/config/derivlist.txt b/config/derivlist.txt
+index 83df7dd..6595e01 100644
+--- a/config/derivlist.txt
++++ b/config/derivlist.txt
+@@ -25,6 +25,14 @@
+ # If <inherited config name> is not empty, all the list of parameter changes in the inherited
+ # configuration are also applied to this configuration
+ 
++# Bare-metal EfficientNet uses local IROM/DTIM and the integer M and C extensions.
++deriv rv64imc rv64i
++M_SUPPORTED         1
++ZMMUL_SUPPORTED     1
++ZCA_SUPPORTED       1
++ZICSR_SUPPORTED     0
++BUS_SUPPORTED       0
++
+ 
+ # buildroot is used for the Linux boot
+ deriv   buildroot   rv64gc
+diff --git a/src/ieu/controller.sv b/src/ieu/controller.sv
+index 960c94a..b1f5b01 100644
+--- a/src/ieu/controller.sv
++++ b/src/ieu/controller.sv
+@@ -223,8 +223,9 @@ module controller import cvw::*; #(parameter cvw_t P) (
+     assign CMOFunctD = 1'b1; // don't bother to check fields for CMO instructions
+     assign AFunctD = 1'b1; // don't bother to check fields for atomics
+     assign AMOFunctD = 1'b1; // don't bother to check Funct7 for AMO operations
+-    assign RWFunctD = 1'b1; // don't bother to check fields for RW instructions
+-    assign MWFunctD = 1'b1; // don't bother to check fields for MW instructions
++    // OP-32 uses the same opcode for ALU word operations and M-extension word operations.
++    assign RWFunctD = (P.XLEN == 64) & ~Funct7D[0];
++    assign MWFunctD = (P.XLEN == 64) & MFunctD & ~(Funct3D == 3'b001 | Funct3D == 3'b010 | Funct3D == 3'b011);
+     assign SFunctD = 1'b1; // don't bother to check Funct3 for stores
+     assign BFunctD = 1'b1; // don't bother to check Funct3 for branches
+     assign JRFunctD = 1'b1; // don't bother to check Funct3 for jalrs
+diff --git a/src/lsu/lsu.sv b/src/lsu/lsu.sv
+index 24f69f9..bebb893 100644
+--- a/src/lsu/lsu.sv
++++ b/src/lsu/lsu.sv
+@@ -19,6 +19,7 @@
+ module lsu import cvw::*; #(parameter cvw_t P) (
+   input  logic                     clk, reset,
+   input  logic                     StallM, FlushM, StallW, FlushW,
++  output logic [63:0]              tohost_value,                         // Latched bare-metal result
+   input  logic                     CommittedF,                           // IFU fetch in flight: the walker holds a fault until the trap
+   output logic                     LSUStallM,                            // LSU stalls pipeline during a multicycle operation
+   // connected to cpu (controls)
+@@ -309,8 +310,20 @@ module lsu import cvw::*; #(parameter cvw_t P) (
+               .MemRWM(DTIMMemRWM),
+               .DTIMAdr, .FlushW(LSUFlushW), .WriteDataM(LSUWriteDataM),
+               .ReadDataWordM(DTIMReadDataWordM[P.LLEN-1:0]), .ByteMaskM(ByteMaskM));
++
++    if (P.XLEN == 64 && !P.BUS_SUPPORTED) begin : mailbox
++      localparam logic [63:0] TOHOST_ADDR = 64'h807fff80; // link.ld reserves this DTIM address
++
++      // Observe the same write enable as DTIM. Capture a full sd with the HTIF done bit set.
++      always_ff @(posedge clk)
++        if (reset)
++          tohost_value <= '0;
++        else if (!tohost_value[0] && DTIMMemRWM[0] && !GatedStallW && !LSUFlushW &&
++                 (&ByteMaskM) && IEUAdrM == TOHOST_ADDR && LSUWriteDataM[0])
++          tohost_value <= LSUWriteDataM[63:0];
++    end else assign tohost_value = '0;
+   end else
+-    assign DTIMReadDataWordM = '0;
++    assign {DTIMReadDataWordM, tohost_value} = '0;
+   if (P.BUS_SUPPORTED) begin : bus
+     if (P.DCACHE_SUPPORTED) begin : dcache
+       localparam   LLENWORDSPERLINE = P.DCACHE_LINELENINBITS/P.LLEN;             // Number of LLEN words in cacheline
+diff --git a/src/wally/wallypipelinedcore.sv b/src/wally/wallypipelinedcore.sv
+index 3c85da8..f33b869 100644
+--- a/src/wally/wallypipelinedcore.sv
++++ b/src/wally/wallypipelinedcore.sv
+@@ -34,7 +34,8 @@ module wallypipelinedcore import cvw::*; #(parameter cvw_t P) (
+   output logic [3:0]            HPROT,
+   output logic [1:0]            HTRANS,
+   output logic                  HMASTLOCK,
+-  input  logic                  ExternalStall
++  input  logic                  ExternalStall,
++  output logic [63:0]           tohost_value
+ );
+ 
+   logic                          StallF, StallD, StallE, StallM, StallW;
+@@ -244,7 +245,7 @@ module wallypipelinedcore import cvw::*; #(parameter cvw_t P) (
+     .StoreAmoMisalignedFaultM,    // connects to privilege
+     .StoreAmoAccessFaultM,        // connects to privilege
+     .PCSpillF, .ITLBMissOrUpdateAF, .PTE, .PageType, .ITLBWriteF, .SelHPTW,
+-    .LSUStallM);
++    .LSUStallM, .tohost_value);
+ 
+   if (P.BUS_SUPPORTED) begin : ebu
+     ebu #(P) ebu(
+diff --git a/src/wally/wallypipelinedsoc.sv b/src/wally/wallypipelinedsoc.sv
+index a0291e4..d108eab 100644
+--- a/src/wally/wallypipelinedsoc.sv
++++ b/src/wally/wallypipelinedsoc.sv
+@@ -69,7 +69,7 @@ module wallypipelinedsoc import cvw::*; #(parameter cvw_t P) (
+   wallypipelinedcore #(P) core(.clk, .reset,
+     .MTimerInt, .MExtInt, .SExtInt, .MSwInt, .MTIME_CLINT,
+     .HRDATA, .HREADY, .HRESP, .HCLK, .HRESETn, .HADDR, .HWDATA, .HWSTRB,
+-    .HWRITE, .HSIZE, .HBURST, .HPROT, .HTRANS, .HMASTLOCK, .ExternalStall
++    .HWRITE, .HSIZE, .HBURST, .HPROT, .HTRANS, .HMASTLOCK, .ExternalStall, .tohost_value()
+   );
+ 
+   // instantiate uncore if a bus interface exists

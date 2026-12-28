@@ -12,10 +12,14 @@
 /deps/.work/
 /deps/sources/*/
 /build/*
-!/build/spike_profile_summary.md
+/build_manual/
+/build_archieve/
 
-# Tutorial build outputs
-/tutorials/*/build/
+# Local documents and course materials
+/tutorials/
+/spec.md
+/state.txt
+/report_info.md
 
 # Editor and OS files
 .DS_Store

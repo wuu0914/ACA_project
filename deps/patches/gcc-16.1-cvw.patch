@@ -1,0 +1,294 @@
+--- /dev/null
++++ b/gcc/config/riscv/cvwally.md
+@@ -0,0 +1,39 @@
++;; CV-Wally integer pipeline timing for ACA.
++;; Copyright (C) 2011-2026 Free Software Foundation, Inc.
++;; Contributed by Andrew Waterman (andrew@sifive.com).
++;; Based on MIPS target for GNU compiler.
++
++;; This file is part of GCC.
++
++;; GCC is free software; you can redistribute it and/or modify it
++;; under the terms of the GNU General Public License as published
++;; by the Free Software Foundation; either version 3, or (at your
++;; option) any later version.
++
++;; GCC is distributed in the hope that it will be useful, but WITHOUT
++;; ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
++;; or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public
++;; License for more details.
++
++;; You should have received a copy of the GNU General Public License
++;; along with GCC; see the file COPYING3.  If not see
++;; <http://www.gnu.org/licenses/>.
++
++;; Loads provide their result at the end of M.  The next independent
++;; instruction may still issue one cycle after the load.
++(define_insn_reservation "cvwally_load" 2
++  (and (eq_attr "tune" "cvwally")
++       (eq_attr "type" "load,fpload"))
++  "alu")
++
++;; Wally's integer multiplier spans E and M.
++(define_insn_reservation "cvwally_imul" 2
++  (and (eq_attr "tune" "cvwally")
++       (eq_attr "type" "imul,clmul,cpop"))
++  "alu")
++
++;; The proposed dot product spans E and M, with initiation interval one.
++(define_insn_reservation "cvwally_xqmac8" 2
++  (and (eq_attr "tune" "cvwally")
++       (eq_attr "type" "xqmac8"))
++  "alu")
+--- a/gcc/config/riscv/generic.md
++++ b/gcc/config/riscv/generic.md
+@@ -26,7 +26,7 @@
+ (define_cpu_unit "fdivsqrt" "pipe0")
+ 
+ (define_insn_reservation "generic_alu" 1
+-  (and (eq_attr "tune" "generic")
++  (and (eq_attr "tune" "generic,cvwally")
+        (eq_attr "type" "unknown,const,arith,shift,slt,multi,auipc,nop,logical,\
+ 			move,bitmanip,min,max,minu,maxu,clz,ctz,rotate,atomic,\
+ 			condmove,crypto,mvpair,zicond"))
+@@ -38,22 +38,22 @@
+   "alu")
+ 
+ (define_insn_reservation "generic_store" 1
+-  (and (eq_attr "tune" "generic")
++  (and (eq_attr "tune" "generic,cvwally")
+        (eq_attr "type" "store,fpstore"))
+   "alu")
+ 
+ (define_insn_reservation "generic_xfer" 3
+-  (and (eq_attr "tune" "generic")
++  (and (eq_attr "tune" "generic,cvwally")
+        (eq_attr "type" "mfc,mtc,fcvt,fcvt_i2f,fcvt_f2i,fmove,fcmp"))
+   "alu")
+ 
+ (define_insn_reservation "generic_branch" 1
+-  (and (eq_attr "tune" "generic")
++  (and (eq_attr "tune" "generic,cvwally")
+        (eq_attr "type" "branch,jump,call,jalr,ret,trap"))
+   "alu")
+ 
+ (define_insn_reservation "generic_sfb_alu" 2
+-  (and (eq_attr "tune" "generic")
++  (and (eq_attr "tune" "generic,cvwally")
+        (eq_attr "type" "sfb_alu"))
+   "alu")
+ 
+@@ -63,42 +63,47 @@
+   "imuldiv*7")
+ 
+ (define_insn_reservation "generic_idivsi" 34
+-  (and (eq_attr "tune" "generic")
++  (and (eq_attr "tune" "generic,cvwally")
+        (and (eq_attr "type" "idiv")
+ 	    (eq_attr "mode" "SI")))
+   "imuldiv*7")
+ 
+ (define_insn_reservation "generic_idivdi" 66
+-  (and (eq_attr "tune" "generic")
++  (and (eq_attr "tune" "generic,cvwally")
+        (and (eq_attr "type" "idiv")
+ 	    (eq_attr "mode" "DI")))
+   "imuldiv*7")
+ 
+ (define_insn_reservation "generic_fmul_half" 5
+-  (and (eq_attr "tune" "generic")
++  (and (eq_attr "tune" "generic,cvwally")
+        (and (eq_attr "type" "fadd,fmul,fmadd")
+ 	    (eq_attr "mode" "HF")))
+   "alu")
+ 
+ (define_insn_reservation "generic_fmul_single" 5
+-  (and (eq_attr "tune" "generic")
++  (and (eq_attr "tune" "generic,cvwally")
+        (and (eq_attr "type" "fadd,fmul,fmadd")
+ 	    (eq_attr "mode" "SF")))
+   "alu")
+ 
+ (define_insn_reservation "generic_fmul_double" 7
+-  (and (eq_attr "tune" "generic")
++  (and (eq_attr "tune" "generic,cvwally")
+        (and (eq_attr "type" "fadd,fmul,fmadd")
+ 	    (eq_attr "mode" "DF")))
+   "alu")
+ 
+ (define_insn_reservation "generic_fdiv" 20
+-  (and (eq_attr "tune" "generic")
++  (and (eq_attr "tune" "generic,cvwally")
+        (eq_attr "type" "fdiv"))
+   "fdivsqrt*7")
+ 
+ (define_insn_reservation "generic_fsqrt" 25
+-  (and (eq_attr "tune" "generic")
++  (and (eq_attr "tune" "generic,cvwally")
+        (eq_attr "type" "fsqrt"))
+   "fdivsqrt*7")
+ 
++
++(define_insn_reservation "generic_xqmac8" 1
++  (and (eq_attr "tune" "generic")
++       (eq_attr "type" "xqmac8"))
++  "alu")
+--- a/gcc/config/riscv/riscv-builtins.cc
++++ b/gcc/config/riscv/riscv-builtins.cc
+@@ -130,6 +130,7 @@
+ AVAIL (zbb64_or_zbkb64, (TARGET_ZBKB || TARGET_ZBB) && TARGET_64BIT)
+ AVAIL (zbb_or_zbkb, (TARGET_ZBKB || TARGET_ZBB))
+ AVAIL (hint_pause, (!0))
++AVAIL (xqmac8, TARGET_64BIT && riscv_xqmac8)
+ 
+ // CORE-V AVAIL
+ AVAIL (cvmac, TARGET_XCVMAC && !TARGET_64BIT)
+@@ -222,6 +223,7 @@
+   #include "corev.def"
+   #include "andes.def"
+ 
++  DIRECT_BUILTIN (xqmac8_v2, RISCV_SI_FTYPE_UDI_UDI, xqmac8),
+   DIRECT_BUILTIN (frflags, RISCV_USI_FTYPE, hard_float),
+   DIRECT_NO_TARGET_BUILTIN (fsflags, RISCV_VOID_FTYPE_USI, hard_float),
+   RISCV_BUILTIN (pause, "pause", RISCV_BUILTIN_DIRECT_NO_TARGET, RISCV_VOID_FTYPE, hint_pause),
+@@ -319,6 +321,12 @@
+ 				    (i << RISCV_BUILTIN_SHIFT)
+ 				      + RISCV_BUILTIN_GENERAL,
+ 				    BUILT_IN_MD, NULL, NULL);
++	  if (d->icode == CODE_FOR_riscv_xqmac8_v2)
++	    {
++	      /* The packed dot product depends only on its two operands.  */
++	      TREE_READONLY (riscv_builtin_decls[i]) = 1;
++	      TREE_NOTHROW (riscv_builtin_decls[i]) = 1;
++	    }
+ 	  riscv_builtin_decl_index[d->icode] = i;
+ 	}
+     }
+--- a/gcc/config/riscv/riscv-c.cc
++++ b/gcc/config/riscv/riscv-c.cc
+@@ -47,6 +47,8 @@
+ riscv_cpu_cpp_builtins (cpp_reader *pfile)
+ {
+   builtin_define ("__riscv");
++  if (TARGET_64BIT && riscv_xqmac8)
++    builtin_define ("__riscv_xqmac8_v2");
+ 
+   if (TARGET_RVC || TARGET_ZCA)
+     builtin_define ("__riscv_compressed");
+--- a/gcc/config/riscv/riscv-cores.def
++++ b/gcc/config/riscv/riscv-cores.def
+@@ -34,6 +34,7 @@
+ #endif
+ 
+ RISCV_TUNE("generic", generic, generic_tune_info)
++RISCV_TUNE("cvwally", cvwally, generic_tune_info)
+ RISCV_TUNE("rocket", generic, rocket_tune_info)
+ RISCV_TUNE("sifive-3-series", generic, rocket_tune_info)
+ RISCV_TUNE("sifive-5-series", generic, rocket_tune_info)
+--- a/gcc/config/riscv/riscv-ftypes.def
++++ b/gcc/config/riscv/riscv-ftypes.def
+@@ -55,6 +55,7 @@
+ DEF_RISCV_FTYPE (2, (SI, USI, USI))
+ DEF_RISCV_FTYPE (2, (SI, SI, SI))
+ DEF_RISCV_FTYPE (2, (DI, UDI, UDI))
++DEF_RISCV_FTYPE (2, (SI, UDI, UDI))
+ DEF_RISCV_FTYPE (3, (USI, USI, USI, UQI))
+ DEF_RISCV_FTYPE (3, (USI, USI, USI, QI))
+ DEF_RISCV_FTYPE (3, (USI, USI, UQI, USI))
+--- a/gcc/config/riscv/riscv-opts.h
++++ b/gcc/config/riscv/riscv-opts.h
+@@ -65,6 +65,7 @@
+   andes_23_series,
+   andes_45_series,
+   spacemit_x60,
++  cvwally,
+ };
+ extern enum riscv_microarchitecture_type riscv_microarchitecture;
+ 
+--- a/gcc/config/riscv/riscv.md
++++ b/gcc/config/riscv/riscv.md
+@@ -37,6 +37,7 @@
+ (define_c_enum "unspec" [
+   ;; Override return address for exception handling.
+   UNSPEC_EH_RETURN
++  UNSPEC_XQMAC8_V2
+ 
+   ;; Symbolic accesses.  The order of this list must match that of
+   ;; enum riscv_symbol_type in riscv-protos.h.
+@@ -503,7 +504,7 @@
+    mtc,mfc,const,arith,logical,shift,slt,imul,idiv,move,fmove,fadd,fmul,
+    fmadd,fdiv,fcmp,fcvt,fcvt_i2f,fcvt_f2i,fsqrt,multi,auipc,sfb_alu,nop,trap,
+    ghost,bitmanip,rotate,clmul,min,max,minu,maxu,clz,ctz,cpop,
+-   atomic,condmove,crypto,mvpair,zicond,rdvlenb,rdvl,wrvxrm,wrfrm,
++   atomic,condmove,crypto,mvpair,zicond,xqmac8,rdvlenb,rdvl,wrvxrm,wrfrm,
+    rdfrm,vsetvl,vsetvl_pre,vlde,vste,vldm,vstm,vlds,vsts,
+    vldux,vldox,vstux,vstox,vldff,vldr,vstr,
+    vlsegde,vssegte,vlsegds,vssegts,vlsegdux,vlsegdox,vssegtux,vssegtox,vlsegdff,
+@@ -674,7 +675,7 @@
+ ;; Keep this in sync with enum riscv_microarchitecture.
+ (define_attr "tune"
+   "generic,sifive_7,sifive_p400,sifive_p600,xiangshan,generic_ooo,mips_p8700,
+-   tt_ascalon_d8,andes_25_series,andes_23_series,andes_45_series,spacemit_x60"
++   tt_ascalon_d8,andes_25_series,andes_23_series,andes_45_series,spacemit_x60,cvwally"
+   (const (symbol_ref "((enum attr_tune) riscv_microarchitecture)")))
+ 
+ ;; Describe a user's asm statement.
+@@ -4979,8 +4980,11 @@
+ (include "thead.md")
+ (include "corev.md")
+ (include "andes.md")
++;; ACA extension
++(include "xqmac8.md")
+ ;; Pipeline models
+ (include "generic.md")
++(include "cvwally.md")
+ (include "xiangshan.md")
+ (include "mips-p8700.md")
+ (include "sifive-7.md")
+--- a/gcc/config/riscv/riscv.opt
++++ b/gcc/config/riscv/riscv.opt
+@@ -258,6 +258,10 @@
+ Target RejectNegative Joined Enum(isa_spec_class) Var(riscv_isa_spec) Init(TARGET_DEFAULT_ISA_SPEC)
+ Set the version of RISC-V ISA spec.
+ 
++mxqmac8
++Target Var(riscv_xqmac8) Init(0) Save
++Enable the ACA signed eight-lane dot product on RV64.
++
+ mmovcc
+ Target Var(TARGET_MOVCC)
+ Enable conditional moves unconditionally.
+--- /dev/null
++++ b/gcc/config/riscv/xqmac8.md
+@@ -0,0 +1,31 @@
++;; ACA custom RISC-V instruction support.
++;; Copyright (C) 2011-2026 Free Software Foundation, Inc.
++;; Contributed by Andrew Waterman (andrew@sifive.com).
++;; Based on MIPS target for GNU compiler.
++
++;; This file is part of GCC.
++
++;; GCC is free software; you can redistribute it and/or modify it
++;; under the terms of the GNU General Public License as published
++;; by the Free Software Foundation; either version 3, or (at your
++;; option) any later version.
++
++;; GCC is distributed in the hope that it will be useful, but WITHOUT
++;; ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
++;; or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public
++;; License for more details.
++
++;; You should have received a copy of the GNU General Public License
++;; along with GCC; see the file COPYING3.  If not see
++;; <http://www.gnu.org/licenses/>.
++
++(define_insn "riscv_xqmac8_v2"
++  [(set (match_operand:SI 0 "register_operand" "=r")
++        (unspec:SI [(match_operand:DI 1 "register_operand" "r")
++                    (match_operand:DI 2 "register_operand" "r")]
++                   UNSPEC_XQMAC8_V2))]
++  "TARGET_64BIT && riscv_xqmac8"
++  ".insn r 0x0b, 0, 0, %0, %1, %2"
++  [(set_attr "type" "xqmac8")
++   (set_attr "mode" "SI")
++   (set_attr "length" "4")])

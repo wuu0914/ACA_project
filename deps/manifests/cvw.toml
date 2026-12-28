@@ -1,5 +1,4 @@
 [cvw]
-status = "not installed"
+repository = "https://github.com/openhwfoundation/cvw.git"
+commit = "9b1fc25b225566124ccf51aff9a78468eb63cae1"
 source = "deps/sources/cvw"
-repository = "to be provided"
-commit = "to be provided"

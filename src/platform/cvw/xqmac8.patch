@@ -1,0 +1,136 @@
+--- a/src/ieu/controller.sv
++++ b/src/ieu/controller.sv
+@@ -34,6 +34,7 @@
+   output logic [4:0]  Rs1D, Rs2D, Rs2E,        // Register sources to read in Decode or Execute stage
+   // Execute stage control signals
+   input  logic        StallE, FlushE,          // Stall, flush Execute stage
++  output logic        Xqmac8E,                 // Execute-stage signed dot product
+   input  logic [1:0]  FlagsE,                  // Comparison flags ({eq, lt})
+   input  logic        FWriteIntE,              // Write integer register, coming from FPU controller
+   input  logic        FCvtIntE,                // FPU convert float to int
+@@ -85,6 +86,7 @@
+   logic [2:0] Funct3D;                         // Funct3 field in Decode stage
+   logic [6:0] Funct7D;                         // Funct7 field in Decode stage
+   logic [4:0] RdD;                             // Destination register in Decode stage
++  logic       Xqmac8D;                         // Signed eight-lane dot product in Decode
+ 
+   `define CTRLW 24
+   // ResultSrc encodings, in resultmuxW input order in datapath: 000 IEU/FPU, 001 memory, 010 CSR, 011 MDU, 100 SC
+@@ -149,6 +151,7 @@
+   logic        LSUPrefetchD, LSUPrefetchE;     // data prefetch
+   logic        MatchDE;                        // Match between a source register in Decode stage and destination register in Execute stage
+   logic        FCvtIntStallD, MDUStallD, CSRRdStallD; // Stall due to fcvt to integer, multiply/divide, CSR read
++  logic        Xqmac8StallD;                  // Stall a dependent instruction until the dot product can forward from W
+   logic        FunctCZeroD;                    // Funct7 and Funct3 indicate czero.* (not including Op check)
+   logic        BUW64D;                         // Indicates if it is a .uw type B instruction in Decode Stage
+ 
+@@ -159,6 +162,10 @@
+   assign Rs1D    = InstrD[19:15];
+   assign Rs2D    = InstrD[24:20];
+   assign RdD     = InstrD[11:7];
++
++  // RISC-V Provides Opcode 0001011 for custom ISA
++  assign Xqmac8D = (P.XLEN == 64) & (OpD == 7'b0001011) &
++                   (Funct3D == 3'b000) & (Funct7D == 7'b0000000);
+ 
+   // Funct 7 checking
+   // Be rigorous about detecting illegal instructions if CSRs or bit manipulation or conditional ops are supported
+@@ -244,6 +251,8 @@
+                       ControlsD = `CTRLW'b1_000_01_10_001_0_0_0_0_0_0_0_0_0_00_0_0; // loads
+       7'b0000111: if (FLSFunctD)
+                       ControlsD = `CTRLW'b0_000_01_10_001_0_0_0_0_0_0_0_0_0_00_0_1; // flw - only legal if FP supported
++      7'b0001011: if (Xqmac8D)
++                      ControlsD = `CTRLW'b1_000_00_00_000_0_0_0_0_0_0_0_0_0_00_0_0; // xqmac8: two sources, one integer result
+       7'b0001111: if (FenceFunctD) begin
+                     if (P.ZIFENCEI_SUPPORTED)
+                       ControlsD = `CTRLW'b0_000_00_00_000_0_0_0_0_0_0_0_1_0_00_0_0; // fence
+@@ -421,6 +430,7 @@
+   flopenrc #(45) controlregE(clk, reset, FlushE, ~StallE,
+                              {ALUSelectD, RegWriteD, ResultSrcD, MemRWD, JumpD, BranchD, ALUSrcAD, ALUSrcBD, ALUResultSrcD, CSRReadD, CSRWriteD, PrivilegedD, Funct3D, Funct7D, W64D, BUW64D, SubArithD, MDUD, AtomicD, InvalidateICacheD, FlushDCacheD, FenceD, CMOpD, IFUPrefetchD, LSUPrefetchD, CZeroD, InstrValidD},
+                              {ALUSelectE, IEURegWriteE, ResultSrcE, MemRWE, JumpE, BranchE, ALUSrcAE, ALUSrcBE, ALUResultSrcE, CSRReadE, CSRWriteE, PrivilegedE, Funct3E, Funct7E, W64E, UW64E, SubArithE, MDUE, AtomicE, InvalidateICacheE, FlushDCacheE, FenceE, CMOpE, IFUPrefetchE, LSUPrefetchE, CZeroE, InstrValidE});
++  flopenrc #(1)  Xqmac8EReg(clk, reset, FlushE, ~StallE, Xqmac8D, Xqmac8E);
+   flopenrc #(5)  Rs1EReg(clk, reset, FlushE, ~StallE, Rs1D, Rs1E);
+   flopenrc #(5)  Rs2EReg(clk, reset, FlushE, ~StallE, Rs2D, Rs2E);
+   flopenrc #(5)  RdEReg(clk, reset, FlushE, ~StallE, RdD, RdE);
+@@ -477,5 +487,6 @@
+   assign CSRRdStallD = CSRReadE & MatchDE;
+   assign MDUStallD = MDUE & MatchDE; // Int mult/div is at least two cycle latency, even when coming from the FDIV
+   assign FCvtIntStallD = FCvtIntE & MatchDE; // FPU to Integer transfers have single-cycle latency except fcvt
+-  assign StructuralStallD = LoadStallD | StoreStallD | CSRRdStallD | MDUStallD | FCvtIntStallD;
++  assign Xqmac8StallD = Xqmac8E & MatchDE;
++  assign StructuralStallD = LoadStallD | StoreStallD | CSRRdStallD | MDUStallD | FCvtIntStallD | Xqmac8StallD;
+ endmodule
+--- a/src/ieu/datapath.sv
++++ b/src/ieu/datapath.sv
+@@ -28,6 +28,7 @@
+   input  logic [2:0]        Funct3E,                 // Funct3 field of instruction in Execute stage
+   input  logic [6:0]        Funct7E,                 // Funct7 field of instruction in Execute stage
+   input  logic              StallE, FlushE,          // Stall, flush Execute stage
++  input  logic              Xqmac8E,                 // Execute the signed eight-lane dot product
+   input  logic [1:0]        ForwardAE, ForwardBE,    // Forward ALU operands from later stages
+   input  logic              W64E, UW64E,             // W64/.uw-type instruction
+   input  logic              SubArithE,               // Subtraction or arithmetic shift
+@@ -108,8 +109,35 @@
+   flopenrc #(P.XLEN) IEUResultMReg(clk, reset, FlushM, ~StallM, IEUResultE, IEUResultM);
+   flopenrc #(P.XLEN) WriteDataMReg(clk, reset, FlushM, ~StallM, ForwardedSrcBE, WriteDataM);
+ 
++  // In E, compute four signed pair sums. In M, reduce them to the dot product.
++  // The W input mux keeps the reduction out of the M-to-E forwarding path.
++  logic [P.XLEN-1:0] IFResultNewM;
++  if (P.XLEN == 64) begin : xqmac8
++    logic                    Xqmac8M;
++    logic signed [15:0]      ProductE [8];
++    logic signed [16:0]      L1SumE [4], L1SumM [4];
++    logic signed [17:0]      L2SumM [2];
++    logic signed [18:0]      DotM;
++
++    flopenrc #(1) xqmac8MReg(clk, reset, FlushM, ~StallM, Xqmac8E, Xqmac8M);
++    for (genvar lane = 0; lane < 8; ++lane) begin : products
++      assign ProductE[lane] = $signed(ForwardedSrcAE[8*lane +: 8]) *
++                              $signed(ForwardedSrcBE[8*lane +: 8]);
++    end
++    for (genvar pair = 0; pair < 4; ++pair) begin : pairs
++      assign L1SumE[pair] = 17'(ProductE[2*pair]) + 17'(ProductE[2*pair+1]);
++      flopenrc #(17) pairMReg(clk, reset, FlushM, ~StallM & Xqmac8E, L1SumE[pair], L1SumM[pair]);
++    end
++    assign L2SumM[0] = 18'(L1SumM[0]) + 18'(L1SumM[1]);
++    assign L2SumM[1] = 18'(L1SumM[2]) + 18'(L1SumM[3]);
++    assign DotM = 19'(L2SumM[0]) + 19'(L2SumM[1]);
++    assign IFResultNewM = Xqmac8M ? P.XLEN'(DotM) : IFResultM;
++  end else begin : noxqmac8
++    assign IFResultNewM = IFResultM;
++  end
++
+   // Writeback stage pipeline register and logic
+-  flopenrc #(P.XLEN) IFResultWReg(clk, reset, FlushW, ~StallW, IFResultM, IFResultW);
++  flopenrc #(P.XLEN) IFResultWReg(clk, reset, FlushW, ~StallW, IFResultNewM, IFResultW);
+ 
+   // floating point inputs: FIntResM comes from fclass, fcmp, fmv; FCvtIntResW comes from fcvt
+   if (P.F_SUPPORTED) begin : fpmux
+--- a/src/ieu/ieu.sv
++++ b/src/ieu/ieu.sv
+@@ -95,11 +95,13 @@
+   logic       BMUActiveE;                                     // Bit manipulation instruction being executed
+   logic [1:0] CZeroE;                                         // {czero.nez, czero.eqz} instructions active
+ 
++  logic       Xqmac8E;                                     // Dot product control from the controller
++
+   controller #(P) c(
+     .clk, .reset, .StallD, .FlushD, .InstrD, .STATUS_FS, .ENVCFG_CBE, .ImmSrcD,
+     .IllegalIEUFPUInstrD, .IllegalBaseInstrD,
+     .StructuralStallD, .LoadStallD, .StoreStallD, .Rs1D, .Rs2D, .Rs2E,
+-    .StallE, .FlushE, .FlagsE, .FWriteIntE,
++    .StallE, .FlushE, .Xqmac8E, .FlagsE, .FWriteIntE,
+     .PCSrcE, .ALUSrcAE, .ALUSrcBE, .ALUResultSrcE, .ALUSelectE,
+     .Funct3E, .Funct7E, .IntDivE, .W64E, .UW64E, .SubArithE, .BranchD, .BranchE, .JumpD, .JumpE,
+     .BranchSignedE, .BSelectE, .ZBBSelectE, .BALUControlE, .BMUActiveE, .CZeroE, .MDUActiveE,
+@@ -110,7 +112,8 @@
+     .RdW, .RdE, .RdM);
+ 
+   datapath #(P) dp(
+-    .clk, .reset, .ImmSrcD, .InstrD, .Rs1D, .Rs2D, .Rs2E, .StallE, .FlushE, .ForwardAE, .ForwardBE, .W64E, .UW64E, .SubArithE,
++    .clk, .reset, .ImmSrcD, .InstrD, .Rs1D, .Rs2D, .Rs2E,
++    .StallE, .FlushE, .Xqmac8E, .ForwardAE, .ForwardBE, .W64E, .UW64E, .SubArithE,
+     .Funct3E, .Funct7E, .ALUSrcAE, .ALUSrcBE, .ALUResultSrcE, .ALUSelectE, .JumpE, .BranchSignedE,
+     .PCE, .PCLinkE, .FlagsE, .IEUAdrE, .ForwardedSrcAE, .ForwardedSrcBE, .BSelectE, .ZBBSelectE, .BALUControlE, .BMUActiveE, .CZeroE,
+     .StallM, .FlushM, .FWriteIntM, .FIntResM, .SrcAM, .WriteDataM, .FCvtIntW,

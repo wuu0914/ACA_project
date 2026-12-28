@@ -7,7 +7,7 @@ CHECK_ONLY=false
 
 usage() {
     cat <<'EOF'
-Usage: scripts/fetch-deps.sh [--check] {all|toolchain|spike|model|tflite-reference}
+Usage: scripts/fetch-deps.sh [--check] {all|toolchain|spike|model|tflite-reference|cvw}
 
 Without --check, fetch and install the dependency pinned by its TOML manifest.
 With --check, validate the local dependency without accessing the network.
@@ -91,6 +91,15 @@ download() {
     mv -f -- "$temporary" "$output"
 }
 
+toolchain_version() {
+    local gcc="$1/bin/riscv64-unknown-elf-gcc"
+    [[ -x "$gcc" ]] || return 1
+    if [[ -n "${CVW_HOST_BIN:-}" && -x "$CVW_HOST_BIN/riscv64-unknown-elf-gcc" ]]; then
+        gcc="$CVW_HOST_BIN/riscv64-unknown-elf-gcc"
+    fi
+    "$gcc" --version | sed -n '1p'
+}
+
 check_toolchain() {
     local manifest="$PROJECT_ROOT/deps/manifests/riscv-toolchain.toml"
     local prefix gcc_version gcc
@@ -98,7 +107,7 @@ check_toolchain() {
     gcc_version=$(toml_string "$manifest" toolchain gcc_version)
     gcc="$prefix/bin/riscv64-unknown-elf-gcc"
     [[ -x "$gcc" ]] || die "toolchain is missing; run 'make fetch-toolchain'"
-    "$gcc" --version | head -n 1 | grep -Fq "$gcc_version" ||
+    toolchain_version "$prefix" | grep -Fq "$gcc_version" ||
         die "installed toolchain does not report GCC $gcc_version"
     printf 'OK toolchain: GCC %s\n' "$gcc_version"
 }
@@ -112,8 +121,7 @@ fetch_toolchain() {
     prefix=$(resolve_project_path "$(toml_string "$manifest" toolchain install_prefix)")
     cached="$DOWNLOAD_DIR/$archive"
 
-    if [[ -x "$prefix/bin/riscv64-unknown-elf-gcc" ]] &&
-       "$prefix/bin/riscv64-unknown-elf-gcc" --version | head -n 1 | grep -Fq "$(toml_string "$manifest" toolchain gcc_version)"; then
+    if toolchain_version "$prefix" | grep -Fq "$(toml_string "$manifest" toolchain gcc_version)"; then
         printf 'OK toolchain: GCC %s\n' "$(toml_string "$manifest" toolchain gcc_version)"
         return
     fi
@@ -173,6 +181,46 @@ fetch_spike() {
     git -C "$source" fetch --depth 1 origin "$commit"
     git -C "$source" checkout --quiet --detach FETCH_HEAD
     check_spike
+}
+
+check_cvw() {
+    local manifest="$PROJECT_ROOT/deps/manifests/cvw.toml"
+    local source expected actual
+    source=$(resolve_project_path "$(toml_string "$manifest" cvw source)")
+    expected=$(toml_string "$manifest" cvw commit)
+    [[ -d "$source/.git" ]] || die "CV-Wally source is missing; run 'make fetch-cvw'"
+    actual=$(git -C "$source" rev-parse HEAD)
+    [[ "$actual" == "$expected" ]] || die "CV-Wally is at $actual, expected $expected"
+    # Final RTL configurations check out the pinned commit in separate build trees.
+    # The source checkout can also hold local synthesis settings.
+    printf 'OK CV-Wally: %s\n' "$expected"
+}
+
+fetch_cvw() {
+    local manifest="$PROJECT_ROOT/deps/manifests/cvw.toml"
+    local repository commit source origin
+    repository=$(toml_string "$manifest" cvw repository)
+    commit=$(toml_string "$manifest" cvw commit)
+    source=$(resolve_project_path "$(toml_string "$manifest" cvw source)")
+
+    if [[ -d "$source/.git" ]]; then
+        origin=$(git -C "$source" remote get-url origin)
+        [[ "$origin" == "$repository" ]] || die "CV-Wally origin is $origin, expected $repository"
+        if [[ "$(git -C "$source" rev-parse HEAD)" == "$commit" ]]; then
+            check_cvw
+            return
+        fi
+        [[ -z "$(git -C "$source" status --short)" ]] || die "refusing to replace modified CV-Wally source"
+    else
+        [[ ! -e "$source" ]] || rmdir "$source" 2>/dev/null || die "$source exists and is not an empty Git checkout"
+        mkdir -p "$source"
+        git -C "$source" init --quiet
+        git -C "$source" remote add origin "$repository"
+    fi
+
+    git -C "$source" fetch --depth 1 origin "$commit"
+    git -C "$source" checkout --quiet --detach FETCH_HEAD
+    check_cvw
 }
 
 check_git_source() {
@@ -325,17 +373,22 @@ case "$target" in
     tflite-reference)
         if $CHECK_ONLY; then check_tflite_reference; else fetch_tflite_reference; fi
         ;;
+    cvw)
+        if $CHECK_ONLY; then check_cvw; else fetch_cvw; fi
+        ;;
     all)
         if $CHECK_ONLY; then
             check_toolchain
             check_spike
             check_model
             check_tflite_reference
+            check_cvw
         else
             fetch_toolchain
             fetch_spike
             fetch_model
             fetch_tflite_reference
+            fetch_cvw
         fi
         ;;
     *) usage >&2; exit 2 ;;
