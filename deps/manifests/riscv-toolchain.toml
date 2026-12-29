@@ -7,3 +7,8 @@ archive = "riscv64-elf-ubuntu-22.04-gcc-2026.08.27.tar.xz"
 url = "https://github.com/riscv-collab/riscv-gnu-toolchain/releases/download/2026.08.27/riscv64-elf-ubuntu-22.04-gcc.tar.xz"
 sha256 = "dcfb2234a45f2166e33ae9124dec8b5253e6d08e63be139fc4d0014b2802f964"
 install_prefix = "deps/tools/riscv"
+
+[patched_gcc]
+version = "16.1.0"
+url = "https://ftpmirror.gnu.org/gcc/gcc-16.1.0/gcc-16.1.0.tar.xz"
+sha256 = "50efb4d94c3397aff3b0d61a5abd748b4dd31d9d3f2ab7be05b171d36a510f79"

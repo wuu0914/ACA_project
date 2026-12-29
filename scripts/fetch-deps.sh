@@ -7,7 +7,7 @@ CHECK_ONLY=false
 
 usage() {
     cat <<'EOF'
-Usage: scripts/fetch-deps.sh [--check] {all|toolchain|spike|model|tflite-reference|cvw}
+Usage: scripts/fetch-deps.sh [--check] {all|toolchain|spike|model|build-cvw-gcc|tflite-reference|cvw}
 
 Without --check, fetch and install the dependency pinned by its TOML manifest.
 With --check, validate the local dependency without accessing the network.
@@ -66,7 +66,7 @@ verify_sha256() {
 
 download() {
     local url=$1 expected=$2 output=$3 temporary
-    mkdir -p "$(dirname -- "$output")"
+    mkdir -p "$(dirname -- "$output")" || return 1
 
     if verify_sha256 "$output" "$expected"; then
         printf 'Using cached %s\n' "${output#$PROJECT_ROOT/}"
@@ -77,9 +77,9 @@ download() {
     rm -f -- "$temporary"
     printf 'Downloading %s\n' "$url"
     if command -v curl >/dev/null 2>&1; then
-        curl --fail --location --retry 3 --output "$temporary" "$url"
+        curl --fail --location --retry 3 --output "$temporary" "$url" || { rm -f -- "$temporary"; return 1; }
     elif command -v wget >/dev/null 2>&1; then
-        wget --output-document="$temporary" "$url"
+        wget --output-document="$temporary" "$url" || { rm -f -- "$temporary"; return 1; }
     else
         die "curl or wget is required"
     fi
@@ -132,7 +132,7 @@ fetch_toolchain() {
     mkdir -p "$PROJECT_ROOT/deps/.work" "$(dirname -- "$prefix")"
     staging=$(mktemp -d "$PROJECT_ROOT/deps/.work/toolchain.XXXXXX")
     trap 'rm -rf -- "$staging"' RETURN
-    tar -xJf "$cached" -C "$staging"
+    tar --no-same-owner -xJf "$cached" -C "$staging"
 
     payload="$staging"
     if [[ -d "$staging/riscv" ]]; then
@@ -143,6 +143,49 @@ fetch_toolchain() {
     [[ "$payload" == "$staging" ]] || rm -rf -- "$staging"
     check_toolchain
 }
+
+build_cvw_gcc() (
+    local manifest="$PROJECT_ROOT/deps/manifests/riscv-toolchain.toml"
+    local prefix="$PROJECT_ROOT/deps/tools/riscv-cvw"
+    local stock="$PROJECT_ROOT/deps/tools/riscv/bin/riscv64-unknown-elf"
+    local compiler="$prefix/bin/riscv64-unknown-elf-gcc"
+    local stamp="$prefix/.project-build"
+    local version url expected signature archive work source
+    version=$(toml_string "$manifest" patched_gcc version)
+    url=$(toml_string "$manifest" patched_gcc url)
+    expected=$(toml_string "$manifest" patched_gcc sha256)
+    local -a patches=("$PROJECT_ROOT"/deps/patches/gcc-16.1-{cvw,xload-pinc}.patch)
+    signature=$(printf '%s\n' "$expected" "$(sha256sum < "${patches[0]}")" "$(sha256sum < "${patches[1]}")")
+    if [[ -x "$compiler" && -f "$stamp" && $(cat "$stamp") == "$signature" ]]; then
+        printf 'OK patched GCC: %s\n' "$version"
+        return
+    fi
+
+    [[ -x "$stock-as" && -x "$stock-ld" ]] || die "run make fetch-toolchain first"
+    command -v patch >/dev/null || die "install patch"
+    archive="$DOWNLOAD_DIR/gcc-$version.tar.xz"
+    download "$url" "$expected" "$archive"
+    work=$(mktemp -d "$PROJECT_ROOT/deps/.work/gcc-cvw.XXXXXX")
+    trap 'if [[ -f "$stamp" && $(cat "$stamp") == "$signature" ]]; then rm -rf -- "$work"; else printf "GCC build files: %s\n" "$work" >&2; fi' EXIT
+    tar --no-same-owner -xf "$archive" -C "$work"
+    source="$work/gcc-$version"
+    patch -p1 -d "$source" < "${patches[0]}"
+    patch -p1 -d "$source" < "${patches[1]}"
+    mkdir "$work/build"
+    cd "$work/build"
+    "$source/configure" \
+        --prefix="$prefix" --target=riscv64-unknown-elf \
+        --with-arch=rv64imc --with-abi=lp64 --enable-languages=c \
+        --disable-bootstrap --disable-multilib --without-headers \
+        --disable-nls --without-isl --without-zstd \
+        --with-as="$stock-as" --with-ld="$stock-ld"
+    make -j"${JOBS:-8}" all-gcc
+    make install-gcc
+    "$compiler" -march=rv64imc -mabi=lp64 -mxload-pinc -dM -E -x c /dev/null |
+        grep '^#define __riscv_xload_pinc_rtype 1$'
+    printf '%s\n' "$signature" > "$stamp"
+    printf 'OK patched GCC: %s\n' "$version"
+)
 
 check_spike() {
     local manifest="$PROJECT_ROOT/deps/manifests/spike.toml"
@@ -285,13 +328,19 @@ fetch_tflite_reference() {
     fetch_git_source ruy Ruy
 }
 
+verify_tflite_model() {
+    local manifest=$1 section=$2 path=$3
+    verify_sha256 "$path" "$(toml_string "$manifest" "$section" sha256)" ||
+        verify_sha256 "$path" "$(toml_string "$manifest" "$section" mirror_sha256)"
+}
+
 check_model() {
     local manifest="$PROJECT_ROOT/models/manifest.toml"
     local section path expected
     for section in efficientnet_lite0_int8 efficientnet_lite0_fp32; do
         path=$(resolve_project_path "$(toml_string "$manifest" "$section" path)")
-        expected=$(toml_string "$manifest" "$section" sha256)
-        verify_sha256 "$path" "$expected" || die "$section is missing or has the wrong SHA256; run 'make fetch-model'"
+        verify_tflite_model "$manifest" "$section" "$path" ||
+            die "$section is missing or has the wrong SHA256; run 'make fetch-model'"
         printf 'OK model: %s\n' "${path#$PROJECT_ROOT/}"
     done
 
@@ -318,16 +367,20 @@ fetch_model() {
 
     for section in efficientnet_lite0_int8 efficientnet_lite0_fp32; do
         path=$(resolve_project_path "$(toml_string "$manifest" "$section" path)")
-        model_sha=$(toml_string "$manifest" "$section" sha256)
-        verify_sha256 "$path" "$model_sha" || need_archive=true
+        verify_tflite_model "$manifest" "$section" "$path" || need_archive=true
     done
 
-    if $need_archive; then
-        download "$url" "$archive_sha" "$archive"
+    if [[ -n ${MODEL_ARCHIVE:-} ]]; then
+        archive=$MODEL_ARCHIVE
+        verify_sha256 "$archive" "$archive_sha" || die "MODEL_ARCHIVE is missing or has the wrong SHA256"
+        need_archive=true
+    fi
+
+    if $need_archive && { [[ -n ${MODEL_ARCHIVE:-} ]] || download "$url" "$archive_sha" "$archive"; }; then
         mkdir -p "$PROJECT_ROOT/deps/.work"
         staging=$(mktemp -d "$PROJECT_ROOT/deps/.work/model.XXXXXX")
         trap 'rm -rf -- "$staging"' RETURN
-        tar -xzf "$archive" -C "$staging"
+        tar --no-same-owner -xzf "$archive" -C "$staging"
         for section in efficientnet_lite0_int8 efficientnet_lite0_fp32; do
             path=$(resolve_project_path "$(toml_string "$manifest" "$section" path)")
             model_sha=$(toml_string "$manifest" "$section" sha256)
@@ -339,6 +392,16 @@ fetch_model() {
         done
         rm -rf -- "$staging"
         trap - RETURN
+    elif $need_archive; then
+        printf 'Official TFLite archive is unavailable. Trying the pinned TFLite mirror.\n' >&2
+        for section in efficientnet_lite0_int8 efficientnet_lite0_fp32; do
+            path=$(resolve_project_path "$(toml_string "$manifest" "$section" path)")
+            if verify_tflite_model "$manifest" "$section" "$path"; then continue; fi
+            url=$(toml_string "$manifest" "$section" mirror_url)
+            model_sha=$(toml_string "$manifest" "$section" mirror_sha256)
+            download "$url" "$model_sha" "$path" ||
+                die "TFLite mirror unavailable; run make fetch-model MODEL_ARCHIVE=/path/to/efficientnet-lite0.tar.gz"
+        done
     fi
 
     path=$(resolve_project_path "$(toml_string "$manifest" efficientnet_lite0_pytorch path)")
@@ -363,6 +426,10 @@ target=${1:-}
 case "$target" in
     toolchain)
         if $CHECK_ONLY; then check_toolchain; else fetch_toolchain; fi
+        ;;
+    build-cvw-gcc)
+        $CHECK_ONLY && die "use make build-cvw-gcc to install or verify the patched compiler"
+        build_cvw_gcc
         ;;
     spike)
         if $CHECK_ONLY; then check_spike; else fetch_spike; fi

@@ -1,6 +1,8 @@
 [efficientnet_lite0_int8]
 source_archive_url = "https://storage.googleapis.com/cloud-tpu-checkpoints/efficientnet/lite/efficientnet-lite0.tar.gz"
 source_archive_sha256 = "9949101418ad69ec4639bfadd526e86793da6f59ae511bb01671f5b41c331374"
+mirror_url = "https://raw.githubusercontent.com/joonb14/TFLiteClassification/abe53aa6ff0d92852ce01c78c3c47f27e9b4c4c7/efficientnet-lite0-int8.tflite"
+mirror_sha256 = "aa03e4017f54fd5c743bd397b0a3e136fab0942f9c7cd715064a31ca3e4fc996"
 path = "models/upstream/efficientnet-lite0-int8.tflite"
 sha256 = "31c18ecf5cfb7bddf182e450e4029834271fc70e15b5fae6ddb5995ac2a6de51"
 size_bytes = 5422760
@@ -26,6 +28,8 @@ zero_point = 0
 [efficientnet_lite0_fp32]
 source_archive_url = "https://storage.googleapis.com/cloud-tpu-checkpoints/efficientnet/lite/efficientnet-lite0.tar.gz"
 source_archive_sha256 = "9949101418ad69ec4639bfadd526e86793da6f59ae511bb01671f5b41c331374"
+mirror_url = "https://raw.githubusercontent.com/joonb14/TFLiteClassification/abe53aa6ff0d92852ce01c78c3c47f27e9b4c4c7/efficientnet-lite0-fp32.tflite"
+mirror_sha256 = "7276a936443685daae8612fc3cb9370247cb1f4966286cd95e02c44e1183f0dd"
 path = "models/upstream/efficientnet-lite0-fp32.tflite"
 sha256 = "b92051d5c20200b39fcedb59c1d2e8942bb44aa8b950e6d75c8c9accebdad600"
 size_bytes = 18570208

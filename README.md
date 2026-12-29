@@ -31,7 +31,8 @@ running `make setup`:
 ```sh
 sudo apt update
 sudo apt install -y build-essential git python3 curl ca-certificates xz-utils \
-    device-tree-compiler libboost-regex-dev libboost-system-dev verilator
+    device-tree-compiler libboost-regex-dev verilator \
+    patch libgmp-dev libmpfr-dev libmpc-dev
 ```
 
 Install [`uv`](https://docs.astral.sh/uv/):
@@ -46,7 +47,7 @@ export PATH="$HOME/.local/bin:$PATH"
 The pinned downloads are declared in `deps/manifests/*.toml` and
 `models/manifest.toml`. `make setup` downloads or builds:
 
-- RISC-V GCC 16.1.0 and Binutils 2.47
+- RISC-V GCC 16.1.0 and Binutils 2.47, plus the patched GCC for B1–B4
 - Spike 1.1.1-dev at commit `02b1dc182164bb73b19b050676dd89f0834f8b2e`
 - TensorFlow Lite reference source, gemmlowp, and Ruy
 - CV-Wally source at commit `9b1fc25b225566124ccf51aff9a78468eb63cae1`
@@ -54,12 +55,13 @@ The pinned downloads are declared in `deps/manifests/*.toml` and
 - EfficientNet-Lite0 PyTorch weights and the panda test image
 - Locked LiteRT and PyTorch Python environments
 
-Run `make setup` for the complete environment. `make` and `make help`
-list the available targets. To install or check just one part, use these targets.
+Run `make setup` for the complete environment. The first run compiles Spike
+and the patched GCC from source, which can take several minutes. `make` and
+`make help` list the available targets. To install or check just one part, use these targets.
 
 | Command | What it does |
 | --- | --- |
-| `make setup` | Check host tools, fetch dependencies, sync both Python environments, and build Spike. |
+| `make setup` | Check host tools, fetch dependencies, sync both Python environments, and build Spike and the patched GCC. |
 | `make deps` | Run all five `fetch-*` targets below. |
 | `make fetch-toolchain` | Install the pinned RISC-V GCC and Binutils. |
 | `make fetch-spike` | Fetch the pinned Spike source. |
@@ -67,6 +69,7 @@ list the available targets. To install or check just one part, use these targets
 | `make fetch-tflite-reference` | Fetch the TFLite C++ reference, gemmlowp, and Ruy. |
 | `make fetch-cvw` | Fetch the pinned CV-Wally source. |
 | `make build-spike` | Build and install Spike. `JOBS=8` controls the build. |
+| `make build-cvw-gcc` | Build or reuse the patched RISC-V GCC. `JOBS=8` controls the build. |
 | `make envs` | Sync both Python environments. |
 | `make env-litert` | Sync the LiteRT environment. |
 | `make env-pytorch` | Sync the PyTorch environment. |
@@ -81,6 +84,15 @@ list the available targets. To install or check just one part, use these targets
 
 For host Boost installed outside `/usr`, supply `HOST_PREFIX` and, if needed,
 `HOST_LIBDIR` to `make setup` or `make build-spike`.
+
+B0 uses the stock cross-compiler. `make setup` also installs the patched GCC
+needed by B1–B4. [Patched GCC setup](GCC_SETUP.md)
+
+Setup tries the official TFLite archive first, then the pinned mirror if the
+archive is unavailable. Each download has its own SHA-256 in the model
+manifest. The mirror adds metadata and labels to the same inference graph and
+weights. If you already have the official archive, you can supply it using
+`make setup MODEL_ARCHIVE=/path/to/efficientnet-lite0.tar.gz`.
 
 ### Download Dataset (Optional)
 

@@ -112,7 +112,7 @@ index dc951c1..711f8d9 100644
 +    // Keep the sign and choose the low seven bits or the saturation limit.
 +    assign ClipFitsE = (&ForwardedSrcAE[31:7]) | (~|ForwardedSrcAE[31:7]);
 +    assign ClipResultE[7] = ForwardedSrcAE[31];
-+    assign ClipResultE[6:0] = ClipFitsE ? ForwardedSrcAE[6:0] : {7{~ClipResultE[7]}};
++    assign ClipResultE[6:0] = ClipFitsE ? ForwardedSrcAE[6:0] : {7{~ForwardedSrcAE[31]}};
 +
 +    always_comb begin
 +      if      (Xq31RoundE)  IEUResultE = {{32{Q31ResultE[31]}}, Q31ResultE};

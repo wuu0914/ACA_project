@@ -3,6 +3,8 @@ RISCV := $(ROOT)/deps/tools/riscv
 WALLY := $(ROOT)/deps/sources/cvw
 HOST_PREFIX ?= /usr
 HOST_LIBDIR ?= $(HOST_PREFIX)/lib/x86_64-linux-gnu
+# The pinned Spike configure script requires the legacy Boost.System library for Asio.
+SPIKE_ASIO := $(if $(wildcard $(HOST_LIBDIR)/libboost_system.so),,--without-boost-asio)
 IMAGENET_ROOT ?= $(ROOT)/models/dataset/imagenet
 IMAGENET_LIMIT ?= 50000
 JOBS ?= 8
@@ -25,20 +27,20 @@ export UV_CACHE_DIR
 export RISCV WALLY CVW_HOST_BIN
 export CVW_BUILD_DIR CVW_SYNTH_SETUP FREQ
 export HOST_BUILD_DIR := $(ROOT)/build/host
-export IMAGENET_ROOT IMAGENET_ARCHIVE IMAGENET_LABELS IMAGENET_SYNSETS
+export IMAGENET_ROOT IMAGENET_ARCHIVE IMAGENET_LABELS IMAGENET_SYNSETS MODEL_ARCHIVE
 
 VERSIONS := b0 b1 b2 b3 b4
 SPIKE_TARGETS := $(addprefix spike-,$(VERSIONS))
 
 .PHONY: help setup check-host check-uv deps dataset check-dataset fetch-toolchain fetch-spike fetch-model \
-	fetch-tflite-reference fetch-cvw build-spike envs env-pytorch env-litert \
+	fetch-tflite-reference fetch-cvw build-spike build-cvw-gcc envs env-pytorch env-litert \
 	check-litert check-pytorch check-spike check-cvw-source check-cvw-host check-cvw cvw-smoke \
 	test test-full test-examples test-models test-models-imagenet test-kernels test-all-kernels \
 	test-c-models test-all-c-models test-c-models-imagenet test-isa test-rtl-isa \
 	build-cvw prepare-rtl cvw cvw-all vcs dc rtlarch spike-all $(SPIKE_TARGETS)
 
 help:
-	@echo "Setup:       setup deps fetch-toolchain fetch-spike fetch-model fetch-tflite-reference fetch-cvw build-spike envs env-pytorch env-litert"
+	@echo "Setup:       setup deps fetch-toolchain fetch-spike fetch-model fetch-tflite-reference fetch-cvw build-spike build-cvw-gcc envs env-pytorch env-litert"
 	@echo "Checks:      check-host check-uv check-litert check-pytorch check-spike check-cvw-source check-cvw-host check-cvw"
 	@echo "Dataset:     dataset check-dataset test-models-imagenet test-c-models-imagenet"
 	@echo "Validation:  test test-full test-models test-kernels test-all-kernels test-c-models test-all-c-models"
@@ -48,12 +50,12 @@ help:
 	@echo "See README.md for target options and prerequisites."
 
 # Complete environment. The individual targets below can also be run separately.
-setup: check-host check-cvw-host check-uv deps envs build-spike
+setup: check-host check-cvw-host check-uv deps envs build-spike build-cvw-gcc
 
 check-host:
 	@command -v dtc >/dev/null || { echo "error: install device-tree-compiler"; exit 1; }
 	@test -f "$(HOST_PREFIX)/include/boost/regex.hpp" || { echo "error: install libboost-regex-dev"; exit 1; }
-	@test -e "$(HOST_LIBDIR)/libboost_system.so" || { echo "error: install libboost-system-dev"; exit 1; }
+	@test -f "$(HOST_PREFIX)/include/boost/system/error_code.hpp" || { echo "error: install Boost.System headers"; exit 1; }
 
 check-uv:
 	@command -v uv >/dev/null || { echo "error: install uv and add it to PATH"; exit 1; }
@@ -88,9 +90,12 @@ build-spike: check-host fetch-toolchain fetch-spike
 		../../sources/spike/configure \
 		--prefix="$(RISCV)" \
 		--with-boost="$(HOST_PREFIX)" \
-		--with-boost-libdir="$(HOST_LIBDIR)"
+		--with-boost-libdir="$(HOST_LIBDIR)" $(SPIKE_ASIO)
 	$(MAKE) -C deps/.work/spike-build -j$(JOBS)
 	$(MAKE) -C deps/.work/spike-build install
+
+build-cvw-gcc: fetch-toolchain
+	JOBS="$(JOBS)" scripts/fetch-deps.sh build-cvw-gcc
 
 envs: check-uv env-pytorch env-litert
 
